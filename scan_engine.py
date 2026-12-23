@@ -1,14 +1,12 @@
 """
 scan_engine.py
 
-Главный цикл: захват экрана -> OCR -> перевод RU->EN -> поиск цены -> вывод
-в оверлей. Эквивалент ScanEngine.cs. См. ТЗ раздел 8.
+Главный цикл: захват экрана -> Windows OCR -> двуязычное распознавание названия
+-> поиск цены -> вывод в оверлей.
 
-ВАЖНО — частота сканирования (изменено относительно исходного ТЗ): OCR-скан
-(два прохода Tesseract) занимает ~900мс-1с (см. ocr_scanner.py), поэтому полный
-скан выполняется НЕ ЧАЩЕ раза в секунду (MIN_SCAN_INTERVAL_SECONDS). Проверка
-яркости региона (дешёвая операция) при этом может выполняться чаще — для более
-отзывчивого определения открытия/закрытия панели.
+Проверка яркости области выполняется каждые 0.2 секунды. OCR вызывается не чаще
+одного раза за MIN_SCAN_INTERVAL_SECONDS. Незнакомые строки не создают записи
+для оверлея; нечёткие совпадения должны повториться на следующем OCR-скане.
 """
 
 from __future__ import annotations
@@ -65,12 +63,14 @@ NOT_FOUND_MARKER = "—"
 class PriceRow:
     center_y: int
     ocr_text: str
-    name: str        # переведённое EN-имя (ключ) либо NOT_FOUND_MARKER
+    name: str        # canonical English reward name
     multiplier: int
     has_price: bool
     divine_value: float = 0.0
     exalted_value: float = 0.0
-    exact_match: bool = False
+    exact_match: bool = False       # price key matched exactly
+    recognition_exact: bool = True  # OCR name matched the dictionary exactly
+    recognized: bool = True
 
 
 def _sample_brightness(image: Image.Image) -> int:
@@ -159,7 +159,10 @@ class ScanEngine:
         log_path: str = "scan_log.txt",
         on_state=None,   # callback(rows: list[PriceRow], confirmed: bool, reading: bool)
         debug: bool = False,
+        language: str = "ru",
     ):
+        if language not in {"ru", "en"}:
+            raise ValueError("language must be 'ru' or 'en'")
         self._region = region
         self._tessdata_dir = tessdata_dir
         self._json_path = json_path
@@ -167,6 +170,7 @@ class ScanEngine:
         self._log_path = log_path
         self._on_state = on_state or (lambda rows, confirmed, reading: None)
         self._debug = debug
+        self._language = language
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -210,13 +214,27 @@ class ScanEngine:
         Path(self._log_path).write_text("", encoding="utf-8")  # перезаписываем при каждом запуске
 
         x, y, w, h = self._region
-        scanner = OcrScanner(self._tessdata_dir, log=self._log, debug=self._debug)
-        translator = RuTranslator(self._json_path, log=self._log)
+        try:
+            scanner = OcrScanner(
+                self._tessdata_dir,
+                log=self._log,
+                debug=self._debug,
+                language=self._language,
+            )
+            translator = RuTranslator(
+                self._json_path,
+                log=self._log,
+                language=self._language,
+            )
+        except Exception as ex:
+            self._log(f"ERROR initializing {self._language.upper()} OCR: {type(ex).__name__}: {ex}")
+            self._on_state([], False, False)
+            return
 
         if not translator.is_available:
-            self._log("[RU] ВНИМАНИЕ: JSON база не загружена, перевод недоступен")
+            self._log("[DB] WARNING: combination database is unavailable")
         else:
-            self._log("[RU] переводчик активен")
+            self._log(f"[DB] {self._language.upper()} recognition dictionary ready")
 
         self._log(f"START region=({x},{y},{w},{h})")
 
@@ -271,18 +289,21 @@ class ScanEngine:
                         if now - last_ocr_at >= MIN_SCAN_INTERVAL_SECONDS:
                             last_ocr_at = now
                             ocr_rows = scanner.scan(region_img)
-                            if ocr_rows:
-                                price_rows = self._build_price_rows(ocr_rows, translator)
-                                if not confirmed_open and any(r.has_price for r in price_rows):
-                                    confirmed_open = True
-                                    self._log("panel CONFIRMED (найдена хотя бы одна цена)")
-                                self._merge_rows(slots, price_rows)
-                            else:
-                                self._log("OCR вернул 0 строк")
+                            if not ocr_rows:
+                                self._log("OCR returned 0 rows")
+                            price_rows = self._build_price_rows(ocr_rows, translator)
+                            # Update slots even on an empty/unrecognized scan so stale
+                            # candidates disappear promptly.
+                            self._merge_rows(slots, price_rows)
+                            display_rows = self._collect_display_rows(slots)
+                            if not confirmed_open and display_rows:
+                                confirmed_open = True
+                                self._log("panel CONFIRMED (known combination name recognized)")
 
-                    reading = is_open and not confirmed_open
+                    # Do not show a "reading..." placeholder based on brightness alone.
+                    # The price overlay appears only after a database name is confirmed.
                     display_rows = self._collect_display_rows(slots)
-                    self._on_state(display_rows, confirmed_open, reading)
+                    self._on_state(display_rows, confirmed_open, False)
 
                 except Exception as ex:
                     self._log(f"ERROR {type(ex).__name__}: {ex}")
@@ -303,49 +324,58 @@ class ScanEngine:
         for row in ocr_rows:
             self._log(f"OCR: raw='{row.raw_text}' y={row.center_y} conf={row.confidence:.0f}")
 
-            en_name, multiplier = translator.try_translate(row.raw_text)
-            if en_name is None:
-                result.append(PriceRow(
-                    center_y=row.center_y, ocr_text=row.raw_text, name=NOT_FOUND_MARKER,
-                    multiplier=multiplier, has_price=False,
-                ))
+            match, multiplier = translator.try_translate_detailed(row.raw_text)
+            if match is None:
+                # Arbitrary text is not a result row and must never reach the overlay.
+                self._log(f"  -> ignored: not a known combination ({self._language.upper()})")
                 continue
 
-            entry, exact = _resolve_price(en_name, prices)
+            en_name = match.en_name
+            entry, price_exact = _resolve_price(en_name, prices)
             if entry is not None:
                 result.append(PriceRow(
-                    center_y=row.center_y, ocr_text=row.raw_text, name=en_name,
-                    multiplier=multiplier, has_price=True,
+                    center_y=row.center_y,
+                    ocr_text=row.raw_text,
+                    name=en_name,
+                    multiplier=multiplier,
+                    has_price=True,
                     divine_value=entry.divine_value * multiplier,
                     exalted_value=entry.exalted_value * multiplier,
-                    exact_match=exact,
+                    exact_match=price_exact,
+                    recognition_exact=match.exact,
                 ))
-                self._log(f"  -> цена найдена: '{en_name}' x{multiplier} = {entry.divine_value * multiplier:.4f} div")
+                self._log(
+                    f"  -> price found: '{en_name}' x{multiplier} "
+                    f"= {entry.divine_value * multiplier:.4f} div"
+                )
             else:
+                # A known reward without a poe.ninja quote is still a valid
+                # recognition and may be displayed with the normal not-found marker.
                 result.append(PriceRow(
-                    center_y=row.center_y, ocr_text=row.raw_text, name=en_name,
-                    multiplier=multiplier, has_price=False,
+                    center_y=row.center_y,
+                    ocr_text=row.raw_text,
+                    name=en_name,
+                    multiplier=multiplier,
+                    has_price=False,
+                    recognition_exact=match.exact,
                 ))
-                self._log(f"  -> переведено, но цена не найдена: '{en_name}' (нет данных у poe.ninja)")
+                self._log(f"  -> known reward, but no poe.ninja price: '{en_name}'")
 
         return result
 
     # --- Блокировка строк по позиции (анти-дребезг, см. ТЗ 8.2) ---
 
     def _merge_rows(self, slots: dict[int, _RowSlot], reads: list[PriceRow]) -> None:
-        # ── Обнаружение смены панели (портировано из C# ScanEngine.MergeReads) ──
-        # Пользователь может переключиться на другую панель без закрытия оверлея.
-        # Заблокированные строки в этом случае «прилипают» и показывают старые цены.
-        # Если 2+ заблокированных слота одновременно читают ДРУГОЙ предмет —
-        # содержимое панели сменилось: сбрасываем все слоты немедленно.
+        # Only rows already resolved against the selected-language dictionary
+        # participate in slot matching and panel-switch detection.
         changed_positions = 0
         for read in reads:
-            if not read.has_price:
+            if not read.recognized:
                 continue
-            for sy, s in slots.items():
-                if s.locked and s.locked_row is not None:
+            for sy, slot in slots.items():
+                if slot.locked and slot.locked_row is not None:
                     if abs(sy - read.center_y) <= MERGE_Y_TOLERANCE:
-                        if s.locked_row.name != read.name:
+                        if slot.locked_row.name != read.name:
                             changed_positions += 1
                         break
 
@@ -353,19 +383,22 @@ class ScanEngine:
             self._log(f"panel switch detected ({changed_positions} rows changed) — resetting slots")
             slots.clear()
 
-        # ── Стандартная логика слотов ──
         matched_ys: set[int] = set()
-
         for read in reads:
+            if not read.recognized:
+                continue
+
             slot = None
-            best_d = None
-            for sy, s in slots.items():
+            best_distance = None
+            for sy, candidate in slots.items():
                 if sy in matched_ys:
                     continue
-                d = abs(sy - read.center_y)
-                if d <= MERGE_Y_TOLERANCE and (best_d is None or d < best_d):
-                    best_d = d
-                    slot = s
+                distance = abs(sy - read.center_y)
+                if distance <= MERGE_Y_TOLERANCE and (
+                    best_distance is None or distance < best_distance
+                ):
+                    best_distance = distance
+                    slot = candidate
 
             if slot is None:
                 slot = _RowSlot(y=read.center_y)
@@ -375,28 +408,27 @@ class ScanEngine:
             slot.unseen = 0
             slot.latest = read
 
-            if read.has_price:
-                if slot.pending_name == read.name:
-                    slot.pending_count += 1
-                else:
-                    slot.pending_name = read.name
-                    slot.pending_count = 1
-
-                needed = 1 if read.exact_match else CONFIRM_READS_FOR_FUZZY
-                if slot.pending_count >= needed:
-                    if not slot.locked or (slot.locked_row and slot.locked_row.name != read.name):
-                        self._log(f"locked y={slot.y} '{read.name}'")
-                    slot.locked = True
-                    slot.locked_row = read
+            if slot.pending_name == read.name:
+                slot.pending_count += 1
             else:
-                # Если цена не найдена, сбрасываем блокировку,
-                # чтобы отобразился маркер отсутствия цены (или иконка)
-                slot.locked = False
-                slot.locked_row = None
-                slot.pending_name = None
-                slot.pending_count = 0
+                slot.pending_name = read.name
+                slot.pending_count = 1
 
-        # Эвикция непойманных слотов
+            # Exact recognized names are shown immediately. Fuzzy/suffix matches
+            # need repeated agreement; a price fuzzy-match also requires confirmation.
+            exact_unpriced_name = read.recognition_exact and not read.has_price
+            needed = (
+                1
+                if exact_unpriced_name or (read.recognition_exact and read.exact_match)
+                else CONFIRM_READS_FOR_FUZZY
+            )
+            if slot.pending_count >= needed:
+                if not slot.locked or (slot.locked_row and slot.locked_row.name != read.name):
+                    self._log(f"locked y={slot.y} '{read.name}'")
+                slot.locked = True
+                slot.locked_row = read
+
+        # Empty and unrecognized OCR passes also age existing rows out.
         for sy in list(slots.keys()):
             if sy not in matched_ys:
                 slots[sy].unseen += 1
@@ -405,10 +437,8 @@ class ScanEngine:
 
     @staticmethod
     def _collect_display_rows(slots: dict[int, _RowSlot]) -> list[PriceRow]:
-        display = []
-        for s in sorted(slots.values(), key=lambda s: s.y):
-            if s.locked and s.locked_row is not None:
-                display.append(s.locked_row)
-            elif s.latest is not None:
-                display.append(s.latest)
-        return display
+        return [
+            slot.locked_row
+            for slot in sorted(slots.values(), key=lambda item: item.y)
+            if slot.locked and slot.locked_row is not None
+        ]

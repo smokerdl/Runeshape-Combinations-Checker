@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import sys
 import math
+from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal, QObject, QThread, QTimer, QRect, QPoint
 from PySide6.QtGui import (
@@ -19,21 +20,23 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
-    QSystemTrayIcon, QMenu, QApplication, QKeySequenceEdit, QFrame
+    QSystemTrayIcon, QMenu, QApplication, QKeySequenceEdit, QFrame, QMessageBox
 )
 
 from pynput import keyboard as kb
 
 # Предполагается, что эти модули существуют в вашем проекте
 import config as config_module
-from config import AppConfig, AVAILABLE_LEAGUES, DEFAULT_HOTKEY
+from config import AppConfig, AVAILABLE_LEAGUES, DEFAULT_HOTKEY, CLIENT_LANGUAGES
 from calibration import run_calibration
 from price_repository import PriceRepository
 from scan_engine import ScanEngine, PriceRow
 from overlay import PriceOverlay
+from runeshape_database import check_database, update_database
 
 TESSDATA_DIR = "tessdata"
 JSON_PATH = "Runeshape_Combinations.json"
+DATABASE_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / JSON_PATH
 LOG_PATH = "scan_log.txt"
 
 # --- Константы стилей PoE2 ---
@@ -111,6 +114,18 @@ class _PriceFetchWorker(QThread):
         try:
             self._repo.initial_fetch(self._league_name)
             self.finished_ok.emit()
+        except Exception as ex:
+            self.failed.emit(str(ex))
+
+
+class _DatabaseCheckWorker(QThread):
+    finished_ok = Signal(dict)
+    failed = Signal(str)
+
+    def run(self) -> None:
+        try:
+            result = check_database(DATABASE_PATH)
+            self.finished_ok.emit(result)
         except Exception as ex:
             self.failed.emit(str(ex))
 
@@ -299,6 +314,9 @@ class MainWindow(QWidget):
         self._engine: ScanEngine | None = None
         self._overlay: PriceOverlay | None = None
         self._fetch_worker: _PriceFetchWorker | None = None
+        self._database_check_worker: _DatabaseCheckWorker | None = None
+        self._database_check_result: dict | None = None
+        self._database_prompt_shown = False
         self._hotkey_listener = None
         self._rebinding = False
         self._restart_after_league_change = False
@@ -369,9 +387,24 @@ class MainWindow(QWidget):
         league_row.addWidget(self.league_box)
         layout.addLayout(league_row)
 
+        language_row = QHBoxLayout()
+        language_row.addWidget(PoeLabel("Язык клиента:"))
+        self.language_box = PoeComboBox()
+        for code, label in CLIENT_LANGUAGES.items():
+            self.language_box.addItem(label, code)
+        language_row.addWidget(self.language_box)
+        layout.addLayout(language_row)
+
         self.region_label = PoeLabel("Не откалибровано", is_secondary=True)
         self.region_label.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.region_label)
+
+        self.database_status_label = PoeLabel(
+            "База комбинаций: проверка PoE2DB…",
+            is_secondary=True,
+        )
+        self.database_status_label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.database_status_label)
 
         self.calibrate_button = PoeSecondaryButton("Калибровать область")
         self.calibrate_button.clicked.connect(self._on_calibrate)
@@ -448,10 +481,114 @@ class MainWindow(QWidget):
         self._config = config_module.load()
         idx = self.league_box.findText(self._config.league_name)
         self.league_box.setCurrentIndex(idx if idx >= 0 else 0)
+        language_index = self.language_box.findData(self._config.client_language)
+        self.language_box.setCurrentIndex(language_index if language_index >= 0 else 0)
+
         self._update_region_label()
         self._update_hotkey_label()
-        self._start_price_fetch()
         self.league_box.currentIndexChanged.connect(self._on_league_changed)
+        self.language_box.currentIndexChanged.connect(self._on_language_changed)
+        self._start_price_fetch()
+        self._start_database_check()
+
+    def _on_language_changed(self, index: int) -> None:
+        language = self.language_box.itemData(index)
+        if language not in CLIENT_LANGUAGES or language == self._config.client_language:
+            return
+
+        was_running = self._engine is not None
+        if was_running:
+            self._stop_engine()
+
+        self._config.client_language = language
+        config_module.save(self._config)
+
+        if was_running and self._start_engine():
+            self.start_stop_button.setText("Стоп")
+            self.hide()
+        else:
+            self._refresh_start_button_enabled()
+
+    def _start_database_check(self) -> None:
+        self.database_status_label.setText("База комбинаций: проверка PoE2DB…")
+        self._database_check_worker = _DatabaseCheckWorker(self)
+        self._database_check_worker.finished_ok.connect(self._on_database_check_done)
+        self._database_check_worker.failed.connect(self._on_database_check_failed)
+        self._database_check_worker.start()
+
+    def _on_database_check_done(self, result: dict) -> None:
+        self._database_check_result = result
+        database_count = result["database_count"]
+        source_rows = result["source_rows"]
+        source_unique = result["source_unique_count"]
+        missing_count = result["missing_count"]
+
+        if missing_count:
+            self.database_status_label.setText(
+                f"База: {database_count} записей · PoE2DB: {source_rows} строк / "
+                f"{source_unique} уникальных · новых: {missing_count}"
+            )
+            if not self._database_prompt_shown:
+                self._database_prompt_shown = True
+                self._offer_database_update(result)
+        else:
+            self.database_status_label.setText(
+                f"База комбинаций актуальна: {database_count} записей "
+                f"(PoE2DB: {source_unique} уникальных)"
+            )
+
+    def _on_database_check_failed(self, message: str) -> None:
+        self.database_status_label.setText(
+            "База комбинаций: проверка PoE2DB недоступна; используется локальная база"
+        )
+        print(f"[database] startup check failed: {message}")
+
+    def _offer_database_update(self, result: dict) -> None:
+        message = QMessageBox(self)
+        message.setWindowTitle("Доступно обновление базы комбинаций")
+        message.setText(
+            f"PoE2DB содержит {result['source_rows']} строк "
+            f"({result['source_unique_count']} уникальных наград).\n"
+            f"В локальной базе: {result['database_count']}.\n"
+            f"Не хватает записей: {result['missing_count']}.\n\n"
+            "Добавить новые записи сейчас?"
+        )
+        message.setInformativeText(
+            f"{result['legacy_only_count']} существующих записей сейчас не показаны "
+            "на PoE2DB — они останутся в базе. Старые названия и переводы не "
+            "перезаписываются. Перед обновлением будет создан файл .json.bak."
+        )
+        update_button = message.addButton("Обновить базу", QMessageBox.AcceptRole)
+        message.addButton("Позже", QMessageBox.RejectRole)
+        message.setDefaultButton(update_button)
+        message.exec()
+
+        if message.clickedButton() is not update_button:
+            return
+
+        was_running = self._engine is not None
+        if was_running:
+            self._stop_engine()
+
+        try:
+            update = update_database(DATABASE_PATH, result["source_records"])
+            self.database_status_label.setText(
+                f"База обновлена: +{update['added_count']} · всего {update['new_count']}"
+            )
+            print(
+                f"[database] updated: added={update['added_count']} "
+                f"total={update['new_count']} backup={update['backup_path']}"
+            )
+            if was_running and self._start_engine():
+                self.start_stop_button.setText("Стоп")
+                self.hide()
+        except Exception as ex:
+            self.database_status_label.setText("Ошибка обновления базы комбинаций")
+            QMessageBox.warning(
+                self,
+                "Ошибка обновления базы",
+                f"Не удалось обновить локальную базу:\n{ex}",
+            )
 
     def _update_region_label(self) -> None:
         if self._config.is_calibrated:
@@ -554,7 +691,8 @@ class MainWindow(QWidget):
             price_repo=self._repo,
             log_path=LOG_PATH,
             on_state=self._on_engine_state,
-            debug=True,
+            debug=False,
+            language=self._config.client_language,
         )
         self._engine.start()
         return True

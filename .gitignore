@@ -28,3 +28,11 @@ old/
 *.njsproj
 *.sln
 *.swp
+
+# Editor/automation safety backups (the live database backup is .json.bak and remains visible)
+*.bak.*
+
+# Isolated PyInstaller output paths
+.pyinstaller-work/
+.pyinstaller-dist/
+dist/

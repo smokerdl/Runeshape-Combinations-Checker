@@ -1,276 +1,274 @@
 """
 ru_translator.py
 
-Переводит русские названия наград (считанные OCR) в нормализованные английские
-названия через локальную базу runeshape_combinations.json. См. ТЗ раздел 6.
-
-База данных хранится в "каноническом" виде — БЕЗ множителей количества (xN
-срезаны скриптом clean_runeshape_json.py). Множитель читается отдельно с экрана
-в виде суффикса "(N)" и применяется к цене после перевода, а не хранится в базе.
+Совместимый RU/EN переводчик названий наград в канонические английские имена.
+Сохраняет старый API RuTranslator.try_translate() и добавляет подробный результат
+для безопасной проверки найденных названий перед показом игрового оверлея.
 """
 from __future__ import annotations
 
 import json
 import re
+from dataclasses import dataclass
 
-# Импортируем продвинутые инструменты умного поиска вместо базового Левенштейна
 from rapidfuzz import fuzz, process
 
 
-# --- Регулярные выражения ---
-
-# Категория-префикс на экране перед именем умения/поддержки. В базе данных эти
-# префиксы ОТСУТСТВУЮТ (проверено: 0 записей с "Умение:"/"Поддержка:" в JSON),
-# поэтому их нужно срезать до поиска. Не привязан к началу строки — OCR-мусор
-# от иконок часто стоит ПЕРЕД префиксом ("› | & Умение: ...").
-_CATEGORY_PREFIX_RE = re.compile(r"(Умение|Поддержка)\s*:\\s*", re.IGNORECASE)
-
-# В конце строки в скобках может находиться либо множитель, либо часть имени:
-#   "Сфера хаоса (3)"                     -> множитель 3
-#   "Неогранённый камень духа (уровень 19)" -> часть имени, НЕ множитель
-# Сначала находим последний блок круглых скобок, а множителем считаем его
-# только после OCR-нормализации, если внутри остались исключительно цифры.
+_CATEGORY_PREFIX_RE = re.compile(
+    r"(Умение|Поддержка|Skill|Support)\s*:\s*",
+    re.IGNORECASE,
+)
 _PAREN_SUFFIX_RE = re.compile(r"\(([^()]*)\)\s*$")
+_X_QUANTITY_SUFFIX_RE = re.compile(r"\s+[x×]\s*([^\s]+)\s*$", re.IGNORECASE)
 
-# Типичные ошибки OCR в коротком числовом блоке. Нормализация применяется
-# ТОЛЬКО к содержимому последних круглых скобок, поэтому обычные буквы в названии
-# предмета никогда не затрагиваются.
-_OCR_DIGIT_TRANSLATION = str.maketrans({
-    "О": "0",  # кириллическая О
-    "о": "0",
-    "O": "0",  # латинская O
-    "o": "0",
-    "З": "3",  # кириллическая З
-    "з": "3",
-    "I": "1",
-    "l": "1",
-    "І": "1",  # кириллическая I
-    "і": "1",
-})
+_OCR_DIGIT_TRANSLATION = str.maketrans(
+    {
+        "О": "0", "о": "0", "O": "0", "o": "0",
+        "З": "3", "з": "3",
+        "I": "1", "l": "1", "І": "1", "і": "1",
+    }
+)
 
-# Слово "уровень" в нормализованном тексте — признак того, что для этого
-# названия в базе могут существовать СОСЕДНИЕ записи (другие уровни), отличающиеся на
-# 1 символ. НЕ требуем строгого формата "уровень \d+\b" — если OCR исказил саму
-# цифру до неузнаваемости (например "1я" вместо "19"), это НЕ повод снимать
-# защиту, а ровно наоборот: чем хуже прочиталась цифра уровня, тем выше риск, что
-# нечёткий поиск выберет случайный соседний уровень. Поэтому проверяем только
-# наличие самого слова "уровень" — этого достаточно, чтобы отключить шаг 2.
-_LEVEL_WORD = "уровень"
+# Fuzzy recognition is intentionally conservative because an accepted name
+# enables an in-game price overlay. Candidate must also win clearly over the
+# second-best dictionary entry and repeat on the next OCR scan.
+FUZZY_THRESHOLD_RU = 0.90
+FUZZY_THRESHOLD_EN = 0.93
+FUZZY_MAX_LEN_DIFF = 5
+FUZZY_MIN_MARGIN = 3.0
+_LEVEL_WORDS = ("уровень", "level")
 
-# --- Пороги поиска (см. ТЗ 6.3, подтверждены тестами на C#-версии) ---
-FUZZY_THRESHOLD = 0.82          # минимальная схожесть для нечёткого совпадения
-FUZZY_MAX_LEN_DIFF = 5            # кандидаты с большей разницей длины не рассматриваются
-SUFFIX_MAX_GARBAGE = 8           # макс. длина "мусора" спереди для совпадения по суффиксу
-SUFFIX_MIN_KEY_LENGTH = 8        # мин. длина ключа для совпадения по суффиксу
+
+@dataclass(frozen=True)
+class TranslationMatch:
+    en_name: str
+    multiplier: int
+    exact: bool
+    method: str
+    score: float = 1.0
 
 
 def normalize(text: str) -> str:
-    """Нормализация, единая для всех модулей проекта: нижний регистр, пунктуация
-    -> пробел, схлопнуть пробелы. Python re по умолчанию Unicode-aware, поэтому
-    \\w матчит кириллицу так же, как было в C#-версии."""
-    s = text.lower()
-    s = re.sub(r"[^\w\s]", " ", s, flags=re.UNICODE)
-    s = re.sub(r"\s+", " ", s)
-    return s.strip()
+    """Lowercase, punctuation to spaces, collapse whitespace."""
+    value = text.casefold()
+    value = re.sub(r"[^\w\s]", " ", value, flags=re.UNICODE)
+    value = re.sub(r"\s+", " ", value)
+    return value.strip()
 
 
 def _normalize_ocr_quantity(raw_value: str) -> str:
-    """Исправляет типичные OCR-замены цифр только внутри блока количества."""
     return raw_value.strip().translate(_OCR_DIGIT_TRANSLATION)
+
+
+def _quantity_from_text(raw_value: str) -> int | None:
+    normalized = _normalize_ocr_quantity(raw_value)
+    if not normalized.isdigit():
+        return None
+    quantity = int(normalized)
+    return quantity if 1 <= quantity <= 999 else None
 
 
 def split_quantity_suffix(text: str) -> tuple[str, int]:
     """
-    Разделяет OCR-строку на имя и множитель.
-
-    Последние круглые скобки считаются множителем ТОЛЬКО если их содержимое
-    после OCR-нормализации состоит исключительно из цифр. Поэтому конструкции
-    вроде "(уровень 19)" остаются частью имени.
-
-    Примеры:
-      "Сфера хаоса (3)" -> ("Сфера хаоса", 3)
-      "Сфера хаоса (З)" -> ("Сфера хаоса", 3)
-      "Сфера хаоса (2)" -> ("Сфера хаоса", 2)
-      "Неогранённый камень духа (уровень 19)" -> (исходная строка, 1)
+    Split stack quantity written either as "(3)" or "x3"/"×3".
+    Level suffixes such as "(Level 20)" remain part of the item name.
+    Leading labels such as "5x Random Currency" are not treated as quantities.
     """
-    text = text.strip()
-    match = _PAREN_SUFFIX_RE.search(text)
-    if not match:
-        return text, 1
+    value = text.strip()
+    paren = _PAREN_SUFFIX_RE.search(value)
+    if paren:
+        quantity = _quantity_from_text(paren.group(1))
+        if quantity is not None:
+            return value[:paren.start()].rstrip(), quantity
 
-    normalized_value = _normalize_ocr_quantity(match.group(1))
+    x_suffix = _X_QUANTITY_SUFFIX_RE.search(value)
+    if x_suffix:
+        quantity = _quantity_from_text(x_suffix.group(1))
+        if quantity is not None:
+            return value[:x_suffix.start()].rstrip(), quantity
 
-    # Это не множитель: скобки являются частью имени (например, "уровень 19").
-    if not normalized_value.isdigit():
-        return text, 1
-
-    quantity = int(normalized_value)
-    if quantity < 1 or quantity > 999:
-        return text, 1
-
-    name = text[:match.start()].rstrip()
-    return name, quantity
+    return value, 1
 
 
 def strip_category_prefix(text: str) -> str:
-    """Срезает 'Умение: '/'Поддержка: ' и всё, что было ДО них (мусор OCR от иконок)."""
-    m = _CATEGORY_PREFIX_RE.search(text)
-    return text[m.end():] if m else text
+    """Remove OCR noise before RU/EN Skill:/Support: labels."""
+    match = _CATEGORY_PREFIX_RE.search(text)
+    return text[match.end():] if match else text
 
 
 class RuTranslator:
     """
-    Переводит сырой OCR-текст (RU) в нормализованное EN-название через JSON-базу.
-    Три уровня поиска: точное -> нечёткое -> по суффиксу (см. ТЗ 6.3).
+    Bilingual RU/EN name resolver. The class name remains unchanged for backwards
+    compatibility with existing imports and the previous project API.
     """
 
-    def __init__(self, json_path: str, log=None):
+    def __init__(self, json_path: str, log=None, language: str = "ru"):
+        if language not in {"ru", "en"}:
+            raise ValueError("language must be 'ru' or 'en'")
         self._log = log or (lambda msg: None)
-        self._dict: dict[str, str] = {}
+        self._language = language
+        self._dicts: dict[str, dict[str, str]] = {"ru": {}, "en": {}}
+        self._dict: dict[str, str] = self._dicts[language]
         self._load(json_path)
 
     def _load(self, path: str) -> None:
         try:
-            with open(path, encoding="utf-8") as f:
-                entries = json.load(f)
+            with open(path, encoding="utf-8") as source:
+                entries = json.load(source)
+            if not isinstance(entries, list):
+                raise ValueError("database root must be a list")
         except Exception as ex:
-            self._log(f"[RuTranslator] ошибка загрузки '{path}': {ex}")
+            self._log(f"[RuneshapeTranslator] database load error '{path}': {ex}")
             return
 
-        for e in entries:
-            ru_key = normalize(e["ru"])
-            en_val = normalize(e["en"])
-            if not ru_key or not en_val:
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            ru_text = entry.get("ru")
+            en_text = entry.get("en")
+            if not isinstance(ru_text, str) or not isinstance(en_text, str):
                 continue
 
-            # Сохраняем исходный ключ без изменений.
-            self._dict[ru_key] = en_val
+            en_value = normalize(en_text)
+            if not en_value:
+                continue
 
-            # Для записей с числовым суффиксом создаём дополнительный canonical
-            # alias без множителя. Это позволяет одинаково обрабатывать OCR-варианты
-            # вроде "(3)" и "(З)", даже если конкретная запись в JSON хранится
-            # только как "(1)", "(2)" и т.п.
-            base_ru, quantity = split_quantity_suffix(e["ru"])
-            if quantity != 1 or normalize(base_ru) != ru_key:
-                base_key = normalize(base_ru)
-                if base_key and base_key not in self._dict:
-                    self._dict[base_key] = en_val
+            ru_key = normalize(ru_text)
+            en_key = normalize(en_text)
+            if ru_key:
+                previous = self._dicts["ru"].setdefault(ru_key, en_value)
+                if previous != en_value:
+                    # Multiple English rewards can currently share one Russian
+                    # localization. Keep the first row (the legacy database comes
+                    # first after sync) instead of silently changing its meaning.
+                    self._log(
+                        f"[Translator] ambiguous RU label '{ru_text}': "
+                        f"keeping '{previous}', ignoring '{en_value}'"
+                    )
+            if en_key:
+                self._dicts["en"].setdefault(en_key, en_value)
 
-        self._log(f"[RuTranslator] загружено {len(self._dict)} записей из {path}")
+            # Compatibility aliases for legacy records that may contain a
+            # quantity suffix. Keep the canonical English target unchanged.
+            for locale, original in (("ru", ru_text), ("en", en_text)):
+                base_name, quantity = split_quantity_suffix(original)
+                if quantity != 1 or normalize(base_name) != normalize(original):
+                    base_key = normalize(base_name)
+                    if base_key:
+                        self._dicts[locale].setdefault(base_key, en_value)
+
+        self._log(
+            f"[RuneshapeTranslator] loaded {len(self._dicts['ru'])} RU and "
+            f"{len(self._dicts['en'])} EN keys from {path}"
+        )
 
     @property
     def is_available(self) -> bool:
-        return len(self._dict) > 0
+        return bool(self._dict)
 
-    def try_translate(self, raw_ocr_text: str) -> tuple[str | None, int]:
-        """
-        Возвращает (en_normalized_name, multiplier).
-        en_normalized_name = None, если совпадение не найдено — вызывающий код
-        должен показать "проверь json" вместо цены.
-        """
+    @property
+    def language(self) -> str:
+        return self._language
+
+    def try_translate_detailed(self, raw_ocr_text: str) -> tuple[TranslationMatch | None, int]:
+        """Return a match and quantity; unrecognized OCR text returns (None, 1)."""
         no_prefix = strip_category_prefix(raw_ocr_text)
         name_text, multiplier = split_quantity_suffix(no_prefix)
-        ru_key = normalize(name_text)
-
-        if not ru_key:
+        key = normalize(name_text)
+        if not key:
             return None, multiplier
 
-        # КРИТИЧНО: если в названии есть номер уровня ("уровень N"), для него в базе
-        # могут существовать СОСЕДНИЕ записи, отличающиеся на 1 символ (level 19 vs
-        # level 10 -> схожесть 0.97 — выше порога 0.82!). Нечёткий поиск здесь даёт
-        # правдоподобный, но В РАЗЫ неверный результат (соседний уровень = другая
-        # цена). Поэтому для таких строк — ТОЛЬКО точное совпадение, без шага 2.
-        # Совпадение по суффиксу (шаг 3) безопасно само по себе: оно требует точного
-        # совпадения ХВОСТА строки, единичная опечатка в цифре уровня не пройдёт.
-        has_level = _LEVEL_WORD in ru_key
+        if key in self._dict:
+            en_name = self._dict[key]
+            self._log(
+                f"[Translator] EXACT {self._language} '{raw_ocr_text.strip()}' "
+                f"-> '{en_name}' x{multiplier}"
+            )
+            return TranslationMatch(en_name, multiplier, True, "exact"), multiplier
 
-        # 1. Точное совпадение
-        if ru_key in self._dict:
-            en = self._dict[ru_key]
-            self._log(f"[RuTranslator] ТОЧНО '{raw_ocr_text.strip()}' -> '{en}' x{multiplier}")
-            return en, multiplier
-
-        # 2. Нечёткое совпадение — ПРОПУСКАЕТСЯ для строк с уровнем.
-        # Используем полное отношение строк (ratio), а не partial_ratio: partial
-        # позволяло ошибочно считать "Лёгкий сплав" совпадением "Мистический сплав"
-        # из-за общего фрагмента "сплав". Полное сравнение резко снижает такие
-        # ложные совпадения и при этом сохраняет fuzzy-поиск для обычных OCR-опечаток.
+        # Do not fuzzy-match levelled gems across adjacent levels.
+        has_level = any(word in key for word in _LEVEL_WORDS)
         if not has_level:
-            best_key, score = self._best_fuzzy(ru_key)
+            threshold = FUZZY_THRESHOLD_RU if self._language == "ru" else FUZZY_THRESHOLD_EN
+            best_key, score = self._best_fuzzy(key, threshold)
             if best_key is not None:
-                en = self._dict[best_key]
+                en_name = self._dict[best_key]
                 self._log(
-                    f"[RuTranslator] НЕЧЁТКО '{raw_ocr_text.strip()}' -> ключ='{best_key}' "
-                    f"-> '{en}' x{multiplier} совпадение={score:.2f}"
+                    f"[Translator] FUZZY {self._language} '{raw_ocr_text.strip()}' "
+                    f"-> '{en_name}' score={score:.2f} x{multiplier}"
                 )
-                return en, multiplier
+                return (
+                    TranslationMatch(en_name, multiplier, False, "fuzzy", score),
+                    multiplier,
+                )
         else:
             self._log(
-                f"[RuTranslator] '{raw_ocr_text.strip()}' содержит номер уровня — "
-                f"нечёткий поиск пропущен (защита от подмены уровня)"
+                f"[Translator] level marker in '{raw_ocr_text.strip()}'; "
+                "fuzzy matching skipped"
             )
 
-        # 3. Совпадение по суффиксу — безопасно даже для level-строк
-        suffix_key = self._best_suffix(ru_key)
-        if suffix_key is not None:
-            en = self._dict[suffix_key]
-            self._log(
-                f"[RuTranslator] СУФФИКС '{raw_ocr_text.strip()}' -> ключ='{suffix_key}' "
-                f"-> '{en}' x{multiplier}"
-            )
-            return en, multiplier
-
-        self._log(f"[RuTranslator] НЕТ СОВПАДЕНИЯ для '{raw_ocr_text.strip()}' (ключ='{ru_key}')")
+        # Deliberately no suffix matching: accepting arbitrary text that merely
+        # ends with a known item name was a source of false in-game detections.
+        self._log(
+            f"[Translator] no match for '{raw_ocr_text.strip()}' "
+            f"(locale={self._language}, key='{key}')"
+        )
         return None, multiplier
 
-    def _best_fuzzy(self, ru_key: str) -> tuple[str | None, float]:
-        """Ищет лучшее полное совпадение с помощью rapidfuzz."""
-        candidates = [
-            key
-            for key in self._dict
-            if abs(len(key) - len(ru_key)) <= FUZZY_MAX_LEN_DIFF
-        ]
+    def try_translate(self, raw_ocr_text: str) -> tuple[str | None, int]:
+        """Legacy API: return (canonical English name, multiplier)."""
+        match, multiplier = self.try_translate_detailed(raw_ocr_text)
+        return (match.en_name if match else None, multiplier)
 
+    def _best_fuzzy(self, key: str, threshold: float) -> tuple[str | None, float]:
+        candidates = [
+            candidate
+            for candidate in self._dict
+            if abs(len(candidate) - len(key)) <= FUZZY_MAX_LEN_DIFF
+        ]
         if not candidates:
             return None, 0.0
 
-        result = process.extractOne(
-            ru_key,
+        results = process.extract(
+            key,
             candidates,
             scorer=fuzz.ratio,
-            score_cutoff=FUZZY_THRESHOLD * 100,
+            score_cutoff=threshold * 100,
+            limit=2,
         )
+        if not results:
+            return None, 0.0
 
-        if result:
-            best_key, score, _ = result
-            return best_key, score / 100.0
+        best_key, best_score, _ = results[0]
+        if len(results) > 1:
+            second_score = results[1][1]
+            if best_score - second_score < FUZZY_MIN_MARGIN:
+                self._log(
+                    f"[Translator] ambiguous fuzzy match '{key}': "
+                    f"{best_key} ({best_score:.1f}) vs "
+                    f"{results[1][0]} ({second_score:.1f})"
+                )
+                return None, 0.0
 
-        return None, 0.0
-
-    def _best_suffix(self, ru_key: str) -> str | None:
-        suffix_key = None
-        for key in self._dict:
-            if len(key) < SUFFIX_MIN_KEY_LENGTH or len(ru_key) <= len(key):
-                continue
-            garbage_len = len(ru_key) - len(key)
-            if garbage_len > SUFFIX_MAX_GARBAGE:
-                continue
-            if ru_key.endswith(key):
-                if suffix_key is None or len(key) > len(suffix_key):
-                    suffix_key = key
-        return suffix_key
+        return best_key, best_score / 100.0
 
 
-# --- Самопроверка из командной строки ---
+# New descriptive name; retain RuTranslator for existing application imports.
+RuneshapeTranslator = RuTranslator
+
+
 if __name__ == "__main__":
     import sys
 
     if len(sys.argv) < 3:
-        print('Использование: python ru_translator.py <runeshape_combinations.json> "<сырой OCR текст>"')
-        sys.exit(1)
+        print('Usage: python ru_translator.py <json> "<OCR text>" [ru|en]')
+        raise SystemExit(1)
 
-    translator = RuTranslator(sys.argv[1], log=print)
-    raw_text = sys.argv[2]
-    en_name, mult = translator.try_translate(raw_text)
+    translator = RuTranslator(
+        sys.argv[1],
+        log=print,
+        language=sys.argv[3] if len(sys.argv) > 3 else "ru",
+    )
+    match, multiplier = translator.try_translate_detailed(sys.argv[2])
     print()
-    print(f"Результат: en='{en_name}' multiplier={mult}")
+    print(f"Result: en='{match.en_name if match else None}' multiplier={multiplier}")

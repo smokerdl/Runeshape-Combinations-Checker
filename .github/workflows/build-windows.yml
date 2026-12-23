@@ -29,22 +29,29 @@ jobs:
           python -m pip install -r requirements.txt
           python -m pip install pyinstaller
 
+      - name: Verify source and tests
+        shell: powershell
+        run: |
+          python -m compileall -q .
+          python -m unittest discover -v
+          python -m pip check
+
       - name: Build with PyInstaller
         shell: powershell
-        run: python -m PyInstaller --clean --noconfirm RuneshapeChecker.spec
+        run: python -m PyInstaller --clean --noconfirm --workpath .pyinstaller-work --distpath .pyinstaller-dist RuneshapeChecker.spec
 
       - name: Verify build output
         shell: powershell
         run: |
-          if (-not (Test-Path 'dist\RuneshapeChecker\RuneshapeChecker.exe')) {
+          if (-not (Test-Path '.pyinstaller-dist\RuneshapeChecker\RuneshapeChecker.exe')) {
             throw 'Build failed: RuneshapeChecker.exe was not created.'
           }
-          Get-ChildItem 'dist\RuneshapeChecker' -Recurse | Select-Object FullName, Length
+          Get-ChildItem '.pyinstaller-dist\RuneshapeChecker' -Recurse | Select-Object FullName, Length
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
           name: RuneshapeChecker-Windows
-          path: dist/RuneshapeChecker/
+          path: .pyinstaller-dist/RuneshapeChecker/
           if-no-files-found: error
           retention-days: 14
