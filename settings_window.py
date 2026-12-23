@@ -523,7 +523,7 @@ class MainWindow(QWidget):
         source_unique = result["source_unique_count"]
         missing_count = result["missing_count"]
 
-        if missing_count:
+        if result["source_has_more"] and missing_count:
             self.database_status_label.setText(
                 f"База: {database_count} записей · PoE2DB: {source_rows} строк / "
                 f"{source_unique} уникальных · новых: {missing_count}"
@@ -531,6 +531,11 @@ class MainWindow(QWidget):
             if not self._database_prompt_shown:
                 self._database_prompt_shown = True
                 self._offer_database_update(result)
+        elif missing_count:
+            self.database_status_label.setText(
+                f"Локальная база: {database_count} · PoE2DB: {source_unique} уникальных. "
+                "Источник не больше базы — обновление не предлагается."
+            )
         else:
             self.database_status_label.setText(
                 f"База комбинаций актуальна: {database_count} записей "

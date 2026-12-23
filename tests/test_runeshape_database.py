@@ -108,7 +108,30 @@ class RuneshapeDatabaseTests(unittest.TestCase):
 
             self.assertEqual(result["missing_count"], 1)
             self.assertEqual(result["legacy_only_count"], 1)
+            self.assertFalse(result["source_has_more"])
             self.assertEqual(result["missing"], [source_records[1]])
+
+    def test_startup_check_offers_update_only_when_source_unique_count_is_greater(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Runeshape_Combinations.json"
+            path.write_text(
+                json.dumps([{"en": "Existing Rune", "ru": "Существующая руна"}], ensure_ascii=False),
+                encoding="utf-8",
+            )
+            source_records = [
+                {"en": "Existing Rune", "ru": "Существующая руна"},
+                {"en": "New Rune", "ru": "Новая руна"},
+            ]
+            source = {
+                "records": source_records,
+                "source_rows": 2,
+                "unique_records": 2,
+            }
+            with patch("runeshape_database.fetch_source_pages", return_value=source):
+                result = check_database(path)
+
+            self.assertTrue(result["source_has_more"])
+            self.assertEqual(result["missing_count"], 1)
 
     def test_update_creates_backup_and_keeps_json_contract(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -402,10 +402,12 @@ def check_database(path: str | Path) -> dict:
     source_names = {normalize_name(item["en"]) for item in source["records"]}
     existing_names = {normalize_name(item["en"]) for item in existing}
     legacy_only_count = len(existing_names - source_names)
+    source_has_more = source["unique_records"] > len(existing)
     return {
         "database_count": len(existing),
         "source_rows": source["source_rows"],
         "source_unique_count": source["unique_records"],
+        "source_has_more": source_has_more,
         "missing": missing,
         "missing_count": len(missing),
         "legacy_only_count": legacy_only_count,
