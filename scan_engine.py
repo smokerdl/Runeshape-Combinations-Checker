@@ -458,7 +458,7 @@ class ScanEngine:
         for sy in list(slots.keys()):
             if sy not in matched_ys:
                 slots[sy].unseen += 1
-                if slots[sy].unseen > EVICT_AFTER_MISSES:
+                if slots[sy].unseen >= EVICT_AFTER_MISSES:
                     del slots[sy]
 
     @staticmethod

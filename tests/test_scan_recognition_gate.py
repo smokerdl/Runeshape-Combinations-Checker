@@ -195,7 +195,7 @@ class ScanRecognitionGateTests(unittest.TestCase):
         self.engine._merge_rows(slot_rows, rows)
         self.assertEqual(len(self.engine._collect_display_rows(slot_rows)), 1)
 
-    def test_empty_recognition_pass_evicts_stale_rows(self):
+    def test_empty_recognition_pass_evicts_stale_rows_after_one_miss(self):
         slot_rows = {}
         recognized = PriceRow(
             center_y=80,
@@ -211,8 +211,43 @@ class ScanRecognitionGateTests(unittest.TestCase):
         self.engine._merge_rows(slot_rows, [recognized])
         self.assertEqual(len(self.engine._collect_display_rows(slot_rows)), 1)
         self.engine._merge_rows(slot_rows, [])
-        self.engine._merge_rows(slot_rows, [])
         self.assertEqual(self.engine._collect_display_rows(slot_rows), [])
+
+    def test_new_scrolled_row_replaces_old_unmatched_row_after_one_scan(self):
+        slot_rows = {}
+        previous = PriceRow(
+            center_y=80,
+            ocr_text="Orb of Annulment",
+            name="orb of annulment",
+            multiplier=1,
+            has_price=True,
+            divine_value=1.0,
+            exalted_value=10.0,
+            exact_match=True,
+            recognition_exact=True,
+        )
+        current = PriceRow(
+            center_y=110,
+            ocr_text="New Rune",
+            name="new rune",
+            multiplier=1,
+            has_price=False,
+            recognition_exact=True,
+        )
+
+        self.engine._merge_rows(slot_rows, [previous])
+        self.assertEqual(
+            [row.name for row in self.engine._collect_display_rows(slot_rows)],
+            ["orb of annulment"],
+        )
+
+        # A scroll moves the new line outside the old slot's Y tolerance.
+        # The newly recognized row should be shown without retaining the stale one.
+        self.engine._merge_rows(slot_rows, [current])
+        self.assertEqual(
+            [row.name for row in self.engine._collect_display_rows(slot_rows)],
+            ["new rune"],
+        )
 
 
 if __name__ == "__main__":
