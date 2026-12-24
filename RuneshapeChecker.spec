@@ -1,12 +1,12 @@
 # -*- mode: python ; coding: utf-8 -*-
 
-# The current OCR backend uses Windows.Media.Ocr / WinRT, so tesserocr is
-# no longer a runtime dependency and must not be collected here.
+# OCR is provided by Windows.Media.Ocr (WinRT). The legacy tessdata_dir
+# constructor argument is retained for compatibility, but no Tesseract
+# model files are read at runtime.
 
 datas = [
     ('icons', 'icons'),
     ('Runeshape_Combinations.json', '.'),
-    ('tessdata', 'tessdata'),
 ]
 binaries = []
 hiddenimports = [
