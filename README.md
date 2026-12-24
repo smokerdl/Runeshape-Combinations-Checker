@@ -6,11 +6,11 @@
 
 ## Скачать и установить
 
-**Актуальная версия: v1.0.1 — Windows x64.**
+**Актуальная версия: v1.0.2 — Windows x64.**
 
 Скачать портативный архив можно со страницы [GitHub Releases](https://github.com/smokerdl/Runeshape-Combinations-Checker/releases/latest):
 
-**RuneshapeChecker-v1.0.1-Windows-x64.zip**
+**RuneshapeChecker-v1.0.2-Windows-x64.zip**
 
 Установка не требуется:
 
