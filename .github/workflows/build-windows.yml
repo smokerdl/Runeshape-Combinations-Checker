@@ -81,6 +81,15 @@ jobs:
           Copy-Item "$source\*" $stage -Recurse -Force
           Copy-Item 'README.md' (Join-Path $stage 'README.md') -Force
 
+          # Keep the README illustrations available in the downloaded ZIP too.
+          $images = 'docs\images'
+          if (-not (Test-Path $images)) {
+            throw 'Release package is missing README screenshots under docs/images.'
+          }
+          $imageStage = Join-Path $stage 'docs\images'
+          New-Item -ItemType Directory -Path $imageStage -Force | Out-Null
+          Copy-Item "$images\*" $imageStage -Recurse -Force
+
           # Do not publish any machine-specific runtime state if it exists.
           Get-ChildItem $stage -Recurse -Force -File |
             Where-Object { $_.Name -in @('config.json', '.league_cache.json', 'scan_log.txt') -or $_.Name -like '*.json.bak' } |

@@ -55,6 +55,43 @@ class PriceRepositoryFailureTests(unittest.TestCase):
         self.assertIn("old category item", repository.prices)
         self.assertIn("fresh category item", repository.prices)
 
+    def test_ritual_exchange_type_loads_saga_prices(self):
+        self.assertIn("Ritual", EXCHANGE_TYPES)
+        repository = PriceRepository()
+        response = {
+            "core": {
+                "primary": "divine",
+                "rates": {"divine": 1.0, "exalted": 291.0},
+            },
+            "items": [
+                {"id": "olroth-s-saga", "name": "Olroth's Saga"},
+                {"id": "vorana-s-saga", "name": "Vorana's Saga"},
+                {"id": "uhtred-s-saga", "name": "Uhtred's Saga"},
+                {"id": "medved-s-saga", "name": "Medved's Saga"},
+            ],
+            "lines": [
+                {"id": "olroth-s-saga", "primaryValue": 0.3565},
+                {"id": "vorana-s-saga", "primaryValue": 0.07176},
+                {"id": "uhtred-s-saga", "primaryValue": 0.6165},
+                {"id": "medved-s-saga", "primaryValue": 0.3033},
+            ],
+        }
+
+        def fetch(_league: str, exchange_type: str):
+            if exchange_type == "Ritual":
+                return repository._parse_response(response)
+            return {}
+
+        with patch.object(repository, "_fetch_type", side_effect=fetch) as mocked_fetch:
+            succeeded = repository._fetch_and_merge("Conquerors of Wraeclast")
+
+        self.assertTrue(succeeded)
+        self.assertIn("Ritual", [call.args[1] for call in mocked_fetch.call_args_list])
+        for key in ("olroth s saga", "vorana s saga", "uhtred s saga", "medved s saga"):
+            with self.subTest(key=key):
+                self.assertIn(key, repository.prices)
+                self.assertGreater(repository.prices[key].divine_value, 0)
+
     def test_cancelled_refresh_stops_after_current_request_and_preserves_cache(self):
         repository = PriceRepository()
         original = {"old category item": PriceEntry(2.0, 20.0)}

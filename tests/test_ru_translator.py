@@ -25,6 +25,8 @@ class BilingualTranslatorTests(unittest.TestCase):
                     {"en": "Very Rare Unique item", "ru": "Очень редкий уникальный предмет"},
                     {"en": "Wardbound Minions", "ru": "Барьерные приспешники"},
                     {"en": "Explosive Transmutation", "ru": "Взрывное преображение"},
+                    {"en": "Detonate Living", "ru": "Взрывная агония"},
+                    {"en": "Rain of Blades", "ru": "Дождь клинков"},
                     {"en": "Repulsion", "ru": "Отталкивание"},
                     {"en": "Repulsion (Level 20)", "ru": "Отталкивание (Level 20)"},
                 ],
@@ -130,6 +132,46 @@ class BilingualTranslatorTests(unittest.TestCase):
                 self.assertTrue(match.exact)
                 self.assertEqual(multiplier, 1)
 
+    def test_known_rain_of_blades_ocr_confusions_are_repaired_before_lookup(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        cases = (
+            ("Умение: Д40>кдь клинков", None),
+            ("Умение: ДО>кдь клинков", None),
+            ("Уровень умения 20: Д40>кдь клинков", 20),
+            ("Уровень умения 20: ДО>кдь юпинков", 20),
+        )
+        for raw, expected_level in cases:
+            with self.subTest(raw=raw):
+                match, multiplier = translator.try_translate_detailed(raw)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.en_name, "rain of blades")
+                self.assertEqual(match.gem_level, expected_level)
+                self.assertTrue(match.exact)
+                self.assertEqual(multiplier, 1)
+
+    def test_known_explosive_transmutation_ocr_confusion_is_repaired_with_level(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        cases = (
+            ("Умение: Взрывное преобра>кение", None),
+            ("ювень умения 20: Взрывное преобра>кение", 20),
+        )
+        for raw, expected_level in cases:
+            with self.subTest(raw=raw):
+                match, multiplier = translator.try_translate_detailed(raw)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.en_name, "explosive transmutation")
+                self.assertEqual(match.gem_level, expected_level)
+                self.assertTrue(match.exact)
+                self.assertEqual(multiplier, 1)
+
+    def test_skill_ocr_repairs_do_not_accept_unrelated_names(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        unrelated, _ = translator.try_translate_detailed("Умение: другой текст клинков")
+        distinct_skill, _ = translator.try_translate_detailed("Умение: Взрывная агония")
+        self.assertIsNone(unrelated)
+        self.assertIsNotNone(distinct_skill)
+        self.assertEqual(distinct_skill.en_name, "detonate living")
+
     def test_english_skill_level_prefix_resolves_base_gem_and_preserves_level(self):
         translator = RuTranslator(str(self.database_path), language="en")
         for raw in ("Skill Level 20: Repulsion", "Level 20: Repulsion"):
@@ -146,6 +188,33 @@ class BilingualTranslatorTests(unittest.TestCase):
         self.assertIsNotNone(match)
         self.assertEqual(match.en_name, "repulsion")
         self.assertEqual(match.gem_level, 20)
+
+    def test_corrupted_level_word_does_not_fuzzy_match_an_adjacent_uncut_gem_level(self):
+        self.database_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "en": "Uncut Spirit Gem (Level 19)",
+                        "ru": (
+                            "\u041d\u0435\u043e\u0433\u0440\u0430\u043d\u0451\u043d\u043d\u044b\u0439 "
+                            "\u043a\u0430\u043c\u0435\u043d\u044c \u0434\u0443\u0445\u0430 "
+                            "(\u0443\u0440\u043e\u0432\u0435\u043d\u044c 19)"
+                        ),
+                    }
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        translator = RuTranslator(str(self.database_path), language="ru")
+        match, _ = translator.try_translate_detailed(
+            (
+                "\u041d\u0435\u043e\u0433\u0440\u0430\u043d\u0451\u043d\u043d\u044b\u0439 "
+                "\u043a\u0430\u043c\u0435\u043d\u044c \u0434\u0443\u0445\u0430 "
+                "(\u0443\u0440\u043e\u0432\u0435\u0436 18)"
+            )
+        )
+        self.assertIsNone(match)
 
     def test_levelled_names_do_not_fuzzy_match_adjacent_levels(self):
         translator = RuTranslator(str(self.database_path), language="en")

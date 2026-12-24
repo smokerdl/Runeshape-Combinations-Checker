@@ -24,13 +24,14 @@ from config import LEAGUE_IDS_BY_NAME
 
 
 # --- Категории запросов к poe.ninja (см. ТЗ 7.2) ---
-EXCHANGE_TYPES = ["Verisium", "Runes", "Expedition", "Currency", "UncutGems"]
+EXCHANGE_TYPES = ["Verisium", "Runes", "Expedition", "Currency", "UncutGems", "Ritual"]
 
 # ИЗВЕСТНОЕ ОГРАНИЧЕНИЕ ИСТОЧНИКА ДАННЫХ (не баг программы): poe.ninja НЕ
 # отслеживает категорию Skills/Supports (награды вида "Умение: .../Поддержка: ...")
 # и некоторые редкие Greater-руны (напр. Greater Rune of Craft, Greater Rune of
 # the Glacier). У таких предметов в принципе нет рыночных данных на сегодня —
-# результат поиска цены будет "не найдено", это ожидаемое поведение.
+# результат поиска цены будет "не найдено", это ожидаемое поведение. Omens
+# (включая Sagas) доступны через exchange type Ritual.
 
 _USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "

@@ -12,7 +12,17 @@ from scan_engine import PriceRow, ScanEngine, _resolve_price
 
 class FakePriceRepository:
     def __init__(self):
-        self.prices = {"orb of annulment": PriceEntry(1.0, 10.0)}
+        self.prices = {
+            "orb of annulment": PriceEntry(1.0, 10.0),
+            "uncut skill gem level 19": PriceEntry(0.19, 1.9),
+            "uncut skill gem level 20": PriceEntry(0.20, 2.0),
+            "uncut spirit gem level 19": PriceEntry(0.29, 2.9),
+            "uncut spirit gem level 20": PriceEntry(0.30, 3.0),
+            "olroth s saga": PriceEntry(0.3565, 103.9),
+            "vorana s saga": PriceEntry(0.07176, 20.9),
+            "uhtred s saga": PriceEntry(0.6165, 179.6),
+            "medved s saga": PriceEntry(0.3033, 88.4),
+        }
 
 
 class ScanRecognitionGateTests(unittest.TestCase):
@@ -25,6 +35,10 @@ class ScanRecognitionGateTests(unittest.TestCase):
             '{"en":"Unique Quarterstaff","ru":"Уникальный боевой посох"},'
             '{"en":"Wardbound Minions","ru":"Барьерные приспешники"},'
             '{"en":"Explosive Transmutation","ru":"Взрывное преображение"},'
+            '{"en":"Olroth\'s Saga","ru":"Сага Олрота"},'
+            '{"en":"Vorana\'s Saga","ru":"Сага Вораны"},'
+            '{"en":"Uhtred\'s Saga","ru":"Сага Утреда"},'
+            '{"en":"Medved\'s Saga","ru":"Сага Медведя"},'
             '{"en":"Repulsion","ru":"Отталкивание"}]',
             encoding="utf-8",
         )
@@ -57,6 +71,30 @@ class ScanRecognitionGateTests(unittest.TestCase):
         self.assertTrue(rows[0].recognized)
         self.assertFalse(rows[0].has_price)
         self.assertEqual(rows[0].name, "new rune")
+
+    def test_saga_rewards_resolve_to_ritual_market_prices(self):
+        samples = (
+            ("Сага Олрота (1)", "olroth s saga", 0.3565),
+            ("Сага Вораны (1)", "vorana s saga", 0.07176),
+            ("Сага Утреда (1)", "uhtred s saga", 0.6165),
+            ("Сага Медведя (1)", "medved s saga", 0.3033),
+        )
+        ocr_rows = [
+            OcrRow(raw, raw, 80 + index * 30, 90.0)
+            for index, (raw, _name, _price) in enumerate(samples)
+        ]
+
+        rows = self.engine._build_price_rows(ocr_rows, self.translator)
+
+        self.assertEqual(len(rows), len(samples))
+        resolved = {row.name: row for row in rows}
+        for _raw, name, expected_divine in samples:
+            with self.subTest(name=name):
+                row = resolved[name]
+                self.assertTrue(row.recognized)
+                self.assertTrue(row.has_price)
+                self.assertTrue(row.exact_match)
+                self.assertAlmostEqual(row.divine_value, expected_divine)
 
     def test_unlevelled_skill_remains_unlevelled_through_the_full_scan_pipeline(self):
         rows = self.engine._build_price_rows(
@@ -113,6 +151,62 @@ class ScanRecognitionGateTests(unittest.TestCase):
                 self.assertTrue(row.recognition_exact)
                 self.assertFalse(row.has_price)
                 self.assertEqual(row.gem_level, 20)
+
+    def test_all_four_uncut_gem_level_19_20_variants_resolve_their_own_prices(self):
+        samples = (
+            (
+                (
+                    "\u043e\u0433\u0440\u0430\u043d\u0451\u043d\u043d\u044b\u0439 "
+                    "\u043a\u0430\u043c\u0435\u043d\u044c \u0443\u043c\u0435\u043d\u0438\u044f "
+                    "(\u0443\u0440\u043e\u0432\u0435\u043d\u044c 20) (1)"
+                ),
+                "uncut skill gem",
+                20,
+            ),
+            (
+                (
+                    "\u041d\u0435\u043e\u0433\u0440\u0430\u043d\u0451\u043d\u043d\u044b\u0439 "
+                    "\u043a\u0430\u043c\u0435\u043d\u044c \u0440\u0435\u043d\u0438\u044f "
+                    "(\u0443\u0440\u043e\u0432\u0435\u043d\u044c 19) (1)"
+                ),
+                "uncut skill gem",
+                19,
+            ),
+            (
+                (
+                    "\u041d\u0435\u043e\u0433\u0440\u0430\u043d\u0451\u043d\u043d\u044b\u0439 "
+                    "\u043a\u0430\u043c\u0435\u043d\u044c \u0434\u0443\u0445\u0430 "
+                    "(\u0443\u0440\u043e\u0432\u0435\u043d\u044c 20) (1)"
+                ),
+                "uncut spirit gem",
+                20,
+            ),
+            (
+                (
+                    "\u041d\u0435\u043e\u0433\u0440\u0430\u043d\u0451\u043d\u043d\u044b\u0439 "
+                    "\u043a\u0430\u043c\u0435\u044e \u0434\u0443\u0445\u0430 "
+                    "(\u0443\u0440\u043e\u0432\u0435\u0436 19) (1)"
+                ),
+                "uncut spirit gem",
+                19,
+            ),
+        )
+        ocr_rows = [
+            OcrRow(raw, raw, 80 + index * 30, 90.0)
+            for index, (raw, _name, _level) in enumerate(samples)
+        ]
+
+        rows = self.engine._build_price_rows(ocr_rows, self.translator)
+
+        self.assertEqual(len(rows), 4)
+        resolved = {(row.name, row.gem_level): row for row in rows}
+        for _raw, name, level in samples:
+            with self.subTest(name=name, level=level):
+                row = resolved[(name, level)]
+                self.assertTrue(row.recognized)
+                self.assertTrue(row.has_price)
+                self.assertFalse(row.recognition_exact)
+                self.assertGreater(row.divine_value, 0)
 
     def test_level_20_price_lookup_never_falls_back_to_unlevelled_or_level_19(self):
         prices = {

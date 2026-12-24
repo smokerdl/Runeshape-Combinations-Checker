@@ -27,7 +27,7 @@ import sys
 from dataclasses import dataclass
 from typing import Callable
 
-from PIL import Image, ImageFilter
+from PIL import Image, ImageOps
 
 # --- Попытка импорта WinRT ---
 try:
@@ -50,7 +50,7 @@ except ImportError:
 # --- Препроцессинг (идентично оригинальному ocr_scanner.py) ---
 ICON_COLUMN_FRACTION = 0.30   # обрезаем левые 30% (иконки рун)
 RIGHT_TRIM_FRACTION  = 0.02   # обрезаем правые 2% (край панели)
-UPSCALE_FACTOR = 2
+UPSCALE_FACTOR = 3
 
 # --- Фильтрация строк ---
 MIN_NAME_LENGTH  = 4
@@ -70,6 +70,15 @@ _OCR_LANGUAGES = {
     "en": ("en-US", "en"),
 }
 
+
+def preprocess_for_ocr(cropped: Image.Image) -> Image.Image:
+    """Apply benchmark variant B: invert, upscale x3 with Bicubic, no denoise."""
+    inverted = ImageOps.invert(cropped.convert("RGB"))
+    return inverted.resize(
+        (max(1, inverted.width * UPSCALE_FACTOR),
+         max(1, inverted.height * UPSCALE_FACTOR)),
+        Image.Resampling.BICUBIC,
+    )
 
 @dataclass
 class OcrRow:
@@ -189,23 +198,18 @@ class OcrScanner:
         crop_w    = max(1, w - left_cut - right_cut)
         cropped   = region_image.crop((left_cut, 0, left_cut + crop_w, h))
 
-        upscaled = cropped.resize(
-            (max(1, cropped.width * UPSCALE_FACTOR),
-             max(1, cropped.height * UPSCALE_FACTOR)),
-            Image.BICUBIC,
-        )
-        denoised = upscaled.filter(ImageFilter.MedianFilter(size=3))
+        processed = preprocess_for_ocr(cropped)
 
         if self._debug:
             try:
-                denoised.save("debug_ocr.png")
+                processed.save("debug_ocr.png")
             except Exception:
                 pass
 
         # OCR через WinRT
         try:
             rows = self._loop.run_until_complete(
-                self._run_winrt_ocr(denoised, h)
+                self._run_winrt_ocr(processed, h)
             )
         except Exception as ex:
             self._log(f"[WinRT OCR] ERROR: {ex}")

@@ -13,6 +13,7 @@ import unicodedata
 from dataclasses import dataclass
 
 from rapidfuzz import fuzz, process
+from rapidfuzz.distance import Levenshtein
 
 
 _CATEGORY_PREFIX_RE = re.compile(
@@ -47,6 +48,8 @@ FUZZY_MAX_LEN_DIFF = 5
 FUZZY_MIN_MARGIN = 3.0
 _LEVEL_WORDS = ("уровень", "level")
 _CANONICAL_LEVEL_SUFFIX_RE = re.compile(r"^(.*?)\s+(?:уровень|level)\s+(\d+)$", re.IGNORECASE)
+_RU_WORD_RE = re.compile(r"[\u0430-\u044f\u0451]+", re.IGNORECASE)
+_UNCUT_LEVELS = {19, 20}
 
 
 @dataclass(frozen=True)
@@ -123,10 +126,119 @@ def _split_canonical_level_suffix(en_name: str) -> tuple[str, int | None]:
     return match.group(1).strip(), int(match.group(2))
 
 
+def _uncut_gem_stem(text: str) -> bool:
+    """Check the distinctive Russian uncut-stone phrase despite OCR slips."""
+    tokens = _RU_WORD_RE.findall(normalize(text))
+    uncut_prefixes = (
+        "\u043d\u0435\u043e\u0433\u0440\u0430\u043d",
+        "\u043e\u0433\u0440\u0430\u043d",
+    )
+    has_uncut_word = any(token.startswith(uncut_prefixes) for token in tokens)
+    has_stone_word = any(
+        Levenshtein.distance(token, "\u043a\u0430\u043c\u0435\u043d\u044c") <= 2
+        for token in tokens
+    )
+    return has_uncut_word and has_stone_word
+
+
+def _uncut_gem_kind(text: str) -> str | None:
+    """Identify skill vs spirit gems from their Russian type word."""
+    if not _uncut_gem_stem(text):
+        return None
+
+    tokens = _RU_WORD_RE.findall(normalize(text))
+    is_skill = any(
+        Levenshtein.distance(token, "\u0443\u043c\u0435\u043d\u0438\u044f") <= 2
+        for token in tokens
+    )
+    is_spirit = any(
+        Levenshtein.distance(token, "\u0434\u0443\u0445\u0430") <= 1
+        for token in tokens
+    )
+    if is_skill == is_spirit:
+        return None
+    return "uncut skill gem" if is_skill else "uncut spirit gem"
+
+
+def _uncut_level_suffix(text: str) -> tuple[str, int] | None:
+    """Extract only explicit level 19/20 suffixes from an uncut-gem OCR line."""
+    value = text.strip()
+    suffix = _PAREN_SUFFIX_RE.search(value)
+    if suffix:
+        inside = suffix.group(1).strip()
+        number = re.search(r"(\d+)\s*$", inside)
+        if number is None or int(number.group(1)) not in _UNCUT_LEVELS:
+            return None
+        marker = inside[:number.start()].strip()
+        if marker and not re.search(
+            r"\u0443\u0440\u043e\u0432|level", marker, re.IGNORECASE
+        ):
+            return None
+        return value[:suffix.start()].strip(), int(number.group(1))
+
+    marker = re.search(
+        r"(?:\u0443\u0440\u043e\u0432\w*|level)\s*(19|20)\s*$",
+        value,
+        re.IGNORECASE,
+    )
+    if marker is None:
+        return None
+    return value[:marker.start()].strip(), int(marker.group(1))
+
+
+def _match_uncut_level_gem(text: str) -> tuple[str, int, int] | None:
+    """Resolve the four commonly misread Russian level-19/20 uncut gems."""
+    value, quantity = split_quantity_suffix(text)
+    parsed = _uncut_level_suffix(value)
+
+    # A bare '(19)' or '(20)' is normally parsed as a stack quantity. For an
+    # otherwise clearly identified uncut gem, treat it as the explicit level.
+    if parsed is None and quantity in _UNCUT_LEVELS:
+        kind = _uncut_gem_kind(value)
+        if kind:
+            return kind, quantity, 1
+    if parsed is None:
+        return None
+
+    base_text, level = parsed
+    kind = _uncut_gem_kind(base_text)
+    if kind is None:
+        return None
+    return kind, level, quantity
+
+
+def _has_uncut_level_marker(text: str) -> bool:
+    """Prevent generic fuzzy matching when an uncut gem's level text is damaged."""
+    if not _uncut_gem_stem(text):
+        return False
+    suffix = _PAREN_SUFFIX_RE.search(text.strip())
+    if suffix:
+        inside = suffix.group(1).strip()
+        if re.search(r"\u0443\u0440\u043e\u0432|level", inside, re.IGNORECASE):
+            return True
+        if re.fullmatch(r"(?:19|20)", inside):
+            return True
+    return bool(
+        re.search(
+            r"(?:\u0443\u0440\u043e\u0432\w*|level)\s*\d*",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
 def _repair_common_ocr_glyphs(text: str) -> str:
-    """Repair only a recurring OCR split inside the word 'Unique'."""
+    """Repair narrowly scoped OCR confusions confirmed in the reward panel."""
     value = text.replace("±", "i")
-    return re.sub(r"\bun[\W_]+que\b", "unique", value, flags=re.IGNORECASE)
+    value = re.sub(r"\bun[\W_]+que\b", "unique", value, flags=re.IGNORECASE)
+    # Windows OCR repeatedly reads the first word of "Дождь клинков" as
+    # "Д40>кдь" / "ДО>кдь". Repair only this distinctive two-part pattern.
+    value = re.sub(r"\bд(?:40|о)\s*>\s*кдь\b", "дождь", value, flags=re.IGNORECASE)
+    # A second observed variant reads "клинков" as "юпинков" on the same row.
+    value = re.sub(r"\bдождь\s+юпинков\b", "дождь клинков", value, flags=re.IGNORECASE)
+    # In "Взрывное преображение", OCR can confuse ж with к after a broken glyph.
+    value = re.sub(r"\bпреобра\s*>\s*кение\b", "преображение", value, flags=re.IGNORECASE)
+    return value
 
 
 def _dominant_script_locale(text: str) -> str | None:
@@ -226,6 +338,20 @@ class RuTranslator:
     def try_translate_detailed(self, raw_ocr_text: str) -> tuple[TranslationMatch | None, int]:
         """Return a dictionary match and quantity; unknown OCR text is rejected."""
         no_category = strip_category_prefix(raw_ocr_text)
+        structured_uncut = _match_uncut_level_gem(no_category)
+        if structured_uncut is not None:
+            en_name, gem_level, multiplier = structured_uncut
+            self._log(
+                f"[Translator] STRUCTURED RU '{raw_ocr_text.strip()}' "
+                f"-> '{en_name}' gem_level={gem_level} x{multiplier}"
+            )
+            return (
+                TranslationMatch(
+                    en_name, multiplier, False, "structured", gem_level=gem_level
+                ),
+                multiplier,
+            )
+
         gem_text, gem_level = _split_skill_level_prefix(no_category)
         name_text, multiplier = split_quantity_suffix(gem_text)
         repaired_name = _repair_common_ocr_glyphs(name_text)
@@ -243,7 +369,11 @@ class RuTranslator:
             else [self._language]
         )
 
-        has_level = gem_level is not None or any(word in key for word in _LEVEL_WORDS)
+        has_level = (
+            gem_level is not None
+            or any(word in key for word in _LEVEL_WORDS)
+            or _has_uncut_level_marker(no_category)
+        )
         for locale in lookup_order:
             dictionary = self._dicts[locale]
             if key in dictionary:
