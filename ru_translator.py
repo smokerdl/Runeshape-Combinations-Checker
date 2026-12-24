@@ -238,6 +238,14 @@ def _repair_common_ocr_glyphs(text: str) -> str:
     value = re.sub(r"\bдождь\s+юпинков\b", "дождь клинков", value, flags=re.IGNORECASE)
     # In "Взрывное преображение", OCR can confuse ж with к after a broken glyph.
     value = re.sub(r"\bпреобра\s*>\s*кение\b", "преображение", value, flags=re.IGNORECASE)
+    # On the runes panel, WinRT OCR reads "Руна освобождения" as the very
+    # specific string "гуна освоб0>кдения". Repair only this observed phrase.
+    value = re.sub(
+        r"\bгуна\s+освоб0\s*>\s*кдения\b",
+        "руна освобождения",
+        value,
+        flags=re.IGNORECASE,
+    )
     return value
 
 
