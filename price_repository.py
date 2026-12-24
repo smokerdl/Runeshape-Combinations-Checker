@@ -73,7 +73,7 @@ class PriceRepository:
         self._last_fetched_at: datetime | None = None
 
         self._refresh_thread: threading.Thread | None = None
-        self._stop_event = threading.Event()
+        self._refresh_stop_event = threading.Event()
 
         # Список callback-ов, вызываемых после каждого успешного обновления
         # (начальная загрузка + каждое фоновое). Вызывается из фонового потока —
@@ -101,60 +101,106 @@ class PriceRepository:
         self._on_updated_callbacks.append(callback)
 
     def initial_fetch(self, league_name: str) -> None:
-        """Синхронная первая загрузка — блокирует, пока не получены цены (или не
-        провалились все попытки). Вызывать при старте программы перед включением
-        кнопки 'старт'."""
-        self._fetch_and_merge(league_name)
+        """Load the first price set or report failure to the UI worker."""
+        succeeded = self._fetch_and_merge(league_name)
+        if not succeeded or self.item_count == 0:
+            raise RuntimeError(
+                "poe.ninja did not return any usable prices. "
+                "Check the connection and try again."
+            )
 
     def start_auto_refresh(self, league_name: str, interval_seconds: int = _DEFAULT_REFRESH_INTERVAL_SECONDS) -> None:
-        """Запускает фоновый поток автообновления раз в interval_seconds."""
+        """Start a background price refresh loop for the selected league."""
         self.stop_auto_refresh()
-        self._stop_event.clear()
+        stop_event = threading.Event()
+        self._refresh_stop_event = stop_event
 
         def _loop():
-            while not self._stop_event.wait(interval_seconds):
-                self._fetch_and_merge(league_name)
+            while not stop_event.wait(interval_seconds):
+                self._fetch_and_merge(league_name, cancel_event=stop_event)
 
         self._refresh_thread = threading.Thread(target=_loop, daemon=True)
         self._refresh_thread.start()
 
     def stop_auto_refresh(self) -> None:
-        self._stop_event.set()
-        if self._refresh_thread is not None:
-            self._refresh_thread.join(timeout=2.0)
-            self._refresh_thread = None
+        # Each loop owns its event. A later start cannot clear the stop signal
+        # of an older thread that is still finishing an in-flight HTTP request.
+        stop_event = self._refresh_stop_event
+        stop_event.set()
+        thread = self._refresh_thread
+        if thread is not None:
+            thread.join(timeout=min(self._timeout + 1.0, 3.0))
+            if not thread.is_alive():
+                self._refresh_thread = None
+            else:
+                self._log(
+                    "[PriceRepository] refresh thread is finishing its current "
+                    "request; no further categories will be fetched"
+                )
 
     # --- Внутренняя логика ---
 
-    def _fetch_and_merge(self, league_name: str) -> None:
+    def _fetch_and_merge(
+        self,
+        league_name: str,
+        cancel_event: threading.Event | None = None,
+    ) -> bool:
         merged: dict[str, PriceEntry] = {}
-        any_success = False
+        successful_types: set[str] = set()
         for exchange_type in EXCHANGE_TYPES:
+            if cancel_event is not None and cancel_event.is_set():
+                self._log("[PriceRepository] refresh cancelled; current cache preserved")
+                return False
             try:
                 entries = self._fetch_type(league_name, exchange_type)
-                merged.update(entries)
-                any_success = True
+                if cancel_event is not None and cancel_event.is_set():
+                    self._log("[PriceRepository] refresh cancelled after HTTP request; cache preserved")
+                    return False
+                if entries:
+                    merged.update(entries)
+                    successful_types.add(exchange_type)
+                else:
+                    self._log(
+                        f"[PriceRepository] {exchange_type}: пустой ответ, "
+                        "не используем его для очистки кэша"
+                    )
             except requests.RequestException as ex:
                 self._log(f"[PriceRepository] {exchange_type}: ошибка запроса: {ex}")
             except Exception as ex:
                 self._log(f"[PriceRepository] {exchange_type}: ошибка обработки: {ex}")
 
-        if not any_success:
-            # Ни одна категория не загрузилась — сохраняем предыдущий кэш как есть,
-            # не затираем его пустым результатом (см. ТЗ 7.4).
-            self._log("[PriceRepository] обновление полностью провалилось, кэш не изменён")
-            return
+        if cancel_event is not None and cancel_event.is_set():
+            self._log("[PriceRepository] refresh cancelled before commit; cache preserved")
+            return False
+
+        if not successful_types:
+            # HTTP errors and empty responses must never replace a previously valid cache.
+            self._log("[PriceRepository] обновление не подтвердило ни одной категории; кэш сохранён")
+            return False
 
         with self._lock:
-            self._prices = merged
+            if len(successful_types) == len(EXCHANGE_TYPES):
+                self._prices = merged
+            else:
+                # Partial outages update only values we actually received; values from
+                # categories that failed to load remain available instead of disappearing.
+                updated = dict(self._prices)
+                updated.update(merged)
+                self._prices = updated
         self._last_fetched_at = datetime.now()
-        self._log(f"[PriceRepository] обновлено: {len(merged)} позиций")
+        self._log(
+            f"[PriceRepository] обновлено: {len(merged)} новых/подтверждённых позиций "
+            f"из {len(successful_types)}/{len(EXCHANGE_TYPES)} категорий; "
+            f"в кэше {self.item_count}"
+        )
 
         for cb in self._on_updated_callbacks:
             try:
                 cb()
             except Exception as ex:
                 self._log(f"[PriceRepository] ошибка в callback PricesUpdated: {ex}")
+
+        return True
 
     def _fetch_type(self, league_name: str, exchange_type: str) -> dict[str, PriceEntry]:
         # В UI используется человекочитаемое имя, а API получает league id.
@@ -173,7 +219,7 @@ class PriceRepository:
         resp = self._session.get(_API_URL, params=params, headers=headers, timeout=self._timeout)
         if not resp.ok:
             self._log(f"[PriceRepository] {exchange_type}: HTTP {resp.status_code}")
-            return {}
+            resp.raise_for_status()
 
         return self._parse_response(resp.json())
 

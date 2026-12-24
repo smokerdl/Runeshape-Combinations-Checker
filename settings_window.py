@@ -11,29 +11,38 @@ from __future__ import annotations
 import os
 import sys
 import math
+import base64
+import gzip
+import json
+import re
+import urllib.parse
+from pathlib import Path
+from typing import Iterable, TypeVar
 
-from PySide6.QtCore import Qt, Signal, QObject, QThread, QTimer, QRect, QPoint
+from PySide6.QtCore import QEvent, QUrl, Qt, Signal, QObject, QThread, QTimer, QRect, QPoint
 from PySide6.QtGui import (
     QIcon, QPixmap, QPainter, QColor, QKeySequence, QFont, QPen, QBrush,
-    QLinearGradient, QPainterPath
+    QLinearGradient, QPainterPath, QDesktopServices, QRegion
 )
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
-    QSystemTrayIcon, QMenu, QApplication, QKeySequenceEdit, QFrame
+    QSystemTrayIcon, QMenu, QApplication, QKeySequenceEdit, QFrame, QMessageBox
 )
 
 from pynput import keyboard as kb
 
 # Предполагается, что эти модули существуют в вашем проекте
 import config as config_module
-from config import AppConfig, AVAILABLE_LEAGUES, DEFAULT_HOTKEY
+from config import AppConfig, AVAILABLE_LEAGUES, DEFAULT_HOTKEY, CLIENT_LANGUAGES
 from calibration import run_calibration
 from price_repository import PriceRepository
 from scan_engine import ScanEngine, PriceRow
 from overlay import PriceOverlay
+from runeshape_database import check_database, update_database
 
 TESSDATA_DIR = "tessdata"
 JSON_PATH = "Runeshape_Combinations.json"
+DATABASE_PATH = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / JSON_PATH
 LOG_PATH = "scan_log.txt"
 
 # --- Константы стилей PoE2 ---
@@ -91,8 +100,332 @@ def _make_tray_icon() -> QIcon:
     return QIcon(pix)
 
 
+# --- Kalguuran Skill/Support Gem Trade links and dynamically positioned buttons ---
+KALGUURAN_GEMS: tuple[tuple[str, str], ...] = (
+    ("Rain of Blades", "Дождь клинков"),
+    ("Wardbound Minions", "Барьерные приспешники"),
+    ("Voltaic Barrier", "Электрический барьер"),
+    ("Hollow Shell", "Пустая оболочка"),
+    ("Explosive Transmutation", "Взрывное преображение"),
+    ("Animus Splinters", "Осколки анимы"),
+    ("Skyfall", "Падение небес"),
+    ("Triskelion Cascade", "Каскад Трискелиона"),
+    ("Refutation", "Отвержение"),
+    ("Runic Reprieve", "Рунное отведение"),
+    ("Leylines", "Силовые линии"),
+    ("Animus Exchange", "Обмен анимой"),
+    ("Verisium Manifestations", "Веризиевые проявления"),
+    ("Powered by Verisium", "Питание веризием"),
+    ("Remnants of Kalguur", "Реликты Калгуура"),
+    ("Grim Pillars", "Мрачные столпы"),
+    ("Bitter Dead", "Стылые трупы"),
+    ("Conductive Runes", "Проводящие руны"),
+    ("Repulsion", "Отталкивание"),
+    ("Frostflame Nova", "Кольцо морозного пламени"),
+    ("Fragments Of The Past", "Фрагменты прошлого"),
+    ("Eternal March", "Вечный марш"),
+    ("Detonate Living", "Взрывная агония"),
+)
+KALGUURAN_SUPPORT_GEMS: tuple[tuple[str, str], ...] = (
+    ("Concussive Runes", "Сотрясающие руны"),
+    ("Fist Of Kalguur", "Кулак Калгуура"),
+    ("Healing Runes", "Исцеляющие руны"),
+    ("Runeforged Blades", "Руннокованые клинки"),
+    ("Runic Extraction", "Рунное извлечение"),
+    ("Runic Infusion", "Рунное насыщение"),
+    ("Scouring Flame", "Очищающее пламя"),
+)
+SUPPORT_GEMS = KALGUURAN_SUPPORT_GEMS
+ALL_KALGUURAN_GEMS = KALGUURAN_GEMS + KALGUURAN_SUPPORT_GEMS
+GEMS = KALGUURAN_GEMS
+TRADE_WEB_BASE = "https://ru.pathofexile.com/trade2/search/poe2"
+
+
+def _normalize_kalguuran_name(name: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", str(name).lower()).split())
+
+
+_KALGUURAN_NAME_MAP = {
+    _normalize_kalguuran_name(english): russian
+    for english, russian in ALL_KALGUURAN_GEMS
+}
+# The current combinations database calls this reward "Cleansing Flame";
+# older Kalguuran gem lists used "Scouring Flame" for the same Russian label.
+_KALGUURAN_NAME_MAP[_normalize_kalguuran_name("Cleansing Flame")] = "Очищающее пламя"
+
+_KALGUURAN_SUPPORT_RUSSIAN_NAMES = {
+    " ".join(russian.casefold().split())
+    for _english, russian in KALGUURAN_SUPPORT_GEMS
+}
+
+
+def kalguuran_gem_details(
+    english_name: str,
+    gem_level: int | None = None,
+) -> tuple[str, int | None] | None:
+    """Resolve the gem by its canonical name; keep level as separate metadata."""
+    russian_name = _KALGUURAN_NAME_MAP.get(_normalize_kalguuran_name(english_name))
+    if russian_name is None:
+        return None
+    level = int(gem_level) if gem_level is not None else None
+    if level is not None and level < 1:
+        return None
+    return russian_name, level
+
+
+def russian_name_for_gem(english_name: str) -> str | None:
+    details = kalguuran_gem_details(english_name)
+    return details[0] if details is not None else None
+
+
+def is_kalguuran_gem(english_name: str) -> bool:
+    return kalguuran_gem_details(english_name) is not None
+
+
+_T = TypeVar("_T")
+
+
+def select_kalguuran_rows(rows: Iterable[_T]) -> list[tuple[_T, str, int | None]]:
+    """Select current Kalguuran rows with their Russian name and optional level."""
+    selected: list[tuple[_T, str, int | None]] = []
+    for row in rows:
+        details = kalguuran_gem_details(
+            getattr(row, "name", ""),
+            getattr(row, "gem_level", None),
+        )
+        if details is not None:
+            russian_name, level = details
+            selected.append((row, russian_name, level))
+    return selected
+
+
+def build_trade_query(russian_name: str, level: int | None = None) -> dict:
+    """Build Trade2 search JSON; support gems deliberately have no item filters."""
+    query = {
+        "status": {"option": "securable"},
+        "stats": [{"type": "and", "filters": []}],
+        "type": russian_name,
+    }
+    normalized_name = " ".join(str(russian_name).casefold().split())
+    if normalized_name in _KALGUURAN_SUPPORT_RUSSIAN_NAMES:
+        return query
+
+    misc_filters = {"corrupted": {"option": "false"}}
+    if level is not None:
+        misc_filters["gem_level"] = {"min": int(level), "max": int(level)}
+    query["filters"] = {
+        "type_filters": {"filters": {"quality": {"min": 0, "max": 0}}},
+        "misc_filters": {"filters": misc_filters},
+    }
+    return query
+
+
+def encode_trade_query(query: dict) -> str:
+    """Trade2 path token: base64url(gzip(JSON(query))), without Base64 padding."""
+    raw = json.dumps(query, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    compressed = gzip.compress(raw, mtime=0)
+    return base64.urlsafe_b64encode(compressed).decode("ascii").rstrip("=")
+
+
+def build_trade_url(russian_name: str, league: str, level: int | None = None) -> str:
+    """Build a local official Trade2 link using the league from active app config."""
+    if not isinstance(league, str) or not league.strip():
+        raise ValueError("League must be a non-empty string")
+    token = encode_trade_query(build_trade_query(russian_name, level=level))
+    return f"{TRADE_WEB_BASE}/{urllib.parse.quote(league.strip(), safe='')}/{token}"
+
+
+def build_catalog_urls(league: str, level: int | None = None) -> dict[str, str]:
+    return {
+        russian_name: build_trade_url(russian_name, league, level)
+        for _english_name, russian_name in KALGUURAN_GEMS
+    }
+
+
+def build_support_catalog_urls(league: str) -> dict[str, str]:
+    """Build league-only Trade searches for all Kalguuran support gems."""
+    return {
+        russian_name: build_trade_url(russian_name, league)
+        for _english_name, russian_name in KALGUURAN_SUPPORT_GEMS
+    }
+
+
+class _KalguuranPriceOverlay(PriceOverlay):
+    """Reuse the original price overlay and share its row-position transform."""
+
+    def __init__(self, region):
+        super().__init__(region)
+        self._companion_overlay = None
+
+    @property
+    def row_font_size(self) -> int:
+        return self._config.font_size
+
+    def row_top_for(self, row: PriceRow) -> int:
+        return max(0, row.center_y - self._config.font_size)
+
+    def set_companion_overlay(self, overlay) -> None:
+        self._companion_overlay = overlay
+
+    def _refresh_topmost(self) -> None:
+        super()._refresh_topmost()
+        companion = self._companion_overlay
+        if self.isVisible() and companion is not None and companion.isVisible():
+            companion.raise_()
+
+    def _format_row(self, row: PriceRow) -> tuple[str, str]:
+        if is_kalguuran_gem(row.name):
+            return ("", self._config.fg_found)
+        return super()._format_row(row)
+
+
+class KalguuranTradeOverlay(QWidget):
+    """Transparent topmost window; only dynamically created gem buttons receive input."""
+
+    BUTTON_SIZE = 24
+    BUTTON_TEXT = "🌐"
+
+    def __init__(self, anchor: _KalguuranPriceOverlay, league: str) -> None:
+        flags = Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
+        super().__init__(None, flags)
+        self._anchor = anchor
+        self._league = league
+        self._rows: list[PriceRow] = []
+        self._buttons: list[tuple[QRect, str, int | None]] = []
+        self._hovered_index = -1
+        self._pressed_index = -1
+
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setMouseTracking(True)
+        self._anchor.installEventFilter(self)
+        self._anchor.set_companion_overlay(self)
+        self.setGeometry(self._anchor.geometry())
+        self.hide()
+
+    @property
+    def button_count(self) -> int:
+        return len(self._buttons)
+
+    def update_state(self, rows: list[PriceRow], confirmed: bool, reading: bool) -> None:
+        # The main scanner passes already-recognized rows. This overlay does no OCR.
+        # The button count always equals the current Kalguuran gem row count.
+        self._rows = list(rows)
+        if not self._anchor.isVisible():
+            self._buttons = []
+            self.hide()
+            return
+        self._rebuild_layout()
+
+    def _sync_geometry(self) -> None:
+        geometry = self._anchor.geometry()
+        if self.geometry() != geometry:
+            self.setGeometry(geometry)
+
+    def _rebuild_layout(self) -> None:
+        self._sync_geometry()
+        self._buttons = []
+        width, height = self.width(), self.height()
+        if width <= 0 or height <= 0:
+            self.hide()
+            return
+
+        size = min(self.BUTTON_SIZE, width, height)
+        x = (width - size) // 2
+        font_size = self._anchor.row_font_size
+
+        for row, russian_name, gem_level in select_kalguuran_rows(self._rows):
+            # Reuse the exact row_top conversion used to place the old price text.
+            row_top = self._anchor.row_top_for(row)
+            center_y = row_top + font_size // 2
+            y = max(0, min(height - size, center_y - size // 2))
+            self._buttons.append((QRect(x, y, size, size), russian_name, gem_level))
+
+        if not self._buttons:
+            self.hide()
+            self.clearMask()
+            return
+
+        hit_region = QRegion()
+        for rect, _russian_name, _gem_level in self._buttons:
+            hit_region = hit_region.united(QRegion(rect))
+        self.setMask(hit_region)
+
+        if not self.isVisible():
+            self.show()
+        self.raise_()
+        self.update()
+
+    def eventFilter(self, watched, event) -> bool:  # noqa: N802
+        if watched is self._anchor and event.type() in (QEvent.Move, QEvent.Resize):
+            self._sync_geometry()
+            if self._rows:
+                self._rebuild_layout()
+        return super().eventFilter(watched, event)
+
+    def _button_at(self, point) -> int:
+        for index, (rect, _name, _gem_level) in enumerate(self._buttons):
+            if rect.contains(point):
+                return index
+        return -1
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            self._pressed_index = self._button_at(event.position().toPoint())
+            if self._pressed_index >= 0:
+                event.accept()
+                return
+        self._pressed_index = -1
+        event.ignore()
+
+    def mouseReleaseEvent(self, event) -> None:  # noqa: N802
+        if event.button() == Qt.LeftButton:
+            index = self._button_at(event.position().toPoint())
+            if index >= 0 and index == self._pressed_index:
+                _rect, russian_name, gem_level = self._buttons[index]
+                QDesktopServices.openUrl(
+                    QUrl(build_trade_url(russian_name, self._league, level=gem_level))
+                )
+                event.accept()
+                self._pressed_index = -1
+                return
+        self._pressed_index = -1
+        event.ignore()
+
+    def mouseMoveEvent(self, event) -> None:  # noqa: N802
+        index = self._button_at(event.position().toPoint())
+        if index != self._hovered_index:
+            self._hovered_index = index
+            self.setCursor(Qt.PointingHandCursor if index >= 0 else Qt.ArrowCursor)
+            self.update()
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hovered_index = -1
+        self.setCursor(Qt.ArrowCursor)
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        if not self._buttons:
+            return
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setFont(QFont("Segoe UI Emoji", 11))
+        for index, (rect, _name, _gem_level) in enumerate(self._buttons):
+            hovered = index == self._hovered_index
+            painter.setBrush(QColor(35, 40, 48, 242 if hovered else 228))
+            painter.setPen(QPen(QColor("#D2AD52" if hovered else "#8D7748"), 1.2))
+            painter.drawRoundedRect(rect.adjusted(1, 1, -1, -1), 5, 5)
+            painter.setPen(QColor("#D7E8F4"))
+            painter.drawText(rect.adjusted(0, -1, 0, 0), Qt.AlignCenter, self.BUTTON_TEXT)
+        painter.end()
+
+
 class _Bridge(QObject):
     state_changed = Signal(list, bool, bool)
+
     prices_updated = Signal()
     hotkey_pressed = Signal()
     hotkey_captured = Signal(str)
@@ -111,6 +444,18 @@ class _PriceFetchWorker(QThread):
         try:
             self._repo.initial_fetch(self._league_name)
             self.finished_ok.emit()
+        except Exception as ex:
+            self.failed.emit(str(ex))
+
+
+class _DatabaseCheckWorker(QThread):
+    finished_ok = Signal(dict)
+    failed = Signal(str)
+
+    def run(self) -> None:
+        try:
+            result = check_database(DATABASE_PATH)
+            self.finished_ok.emit(result)
         except Exception as ex:
             self.failed.emit(str(ex))
 
@@ -297,8 +642,12 @@ class MainWindow(QWidget):
         self._config: AppConfig = AppConfig()
         self._repo: PriceRepository | None = None
         self._engine: ScanEngine | None = None
-        self._overlay: PriceOverlay | None = None
+        self._overlay: _KalguuranPriceOverlay | None = None
+        self._trade_overlay: KalguuranTradeOverlay | None = None
         self._fetch_worker: _PriceFetchWorker | None = None
+        self._database_check_worker: _DatabaseCheckWorker | None = None
+        self._database_check_result: dict | None = None
+        self._database_prompt_shown = False
         self._hotkey_listener = None
         self._rebinding = False
         self._restart_after_league_change = False
@@ -369,9 +718,24 @@ class MainWindow(QWidget):
         league_row.addWidget(self.league_box)
         layout.addLayout(league_row)
 
+        language_row = QHBoxLayout()
+        language_row.addWidget(PoeLabel("Язык клиента:"))
+        self.language_box = PoeComboBox()
+        for code, label in CLIENT_LANGUAGES.items():
+            self.language_box.addItem(label, code)
+        language_row.addWidget(self.language_box)
+        layout.addLayout(language_row)
+
         self.region_label = PoeLabel("Не откалибровано", is_secondary=True)
         self.region_label.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.region_label)
+
+        self.database_status_label = PoeLabel(
+            "База комбинаций: проверка PoE2DB…",
+            is_secondary=True,
+        )
+        self.database_status_label.setAlignment(Qt.AlignCenter)
+        layout.addWidget(self.database_status_label)
 
         self.calibrate_button = PoeSecondaryButton("Калибровать область")
         self.calibrate_button.clicked.connect(self._on_calibrate)
@@ -448,10 +812,119 @@ class MainWindow(QWidget):
         self._config = config_module.load()
         idx = self.league_box.findText(self._config.league_name)
         self.league_box.setCurrentIndex(idx if idx >= 0 else 0)
+        language_index = self.language_box.findData(self._config.client_language)
+        self.language_box.setCurrentIndex(language_index if language_index >= 0 else 0)
+
         self._update_region_label()
         self._update_hotkey_label()
-        self._start_price_fetch()
         self.league_box.currentIndexChanged.connect(self._on_league_changed)
+        self.language_box.currentIndexChanged.connect(self._on_language_changed)
+        self._start_price_fetch()
+        self._start_database_check()
+
+    def _on_language_changed(self, index: int) -> None:
+        language = self.language_box.itemData(index)
+        if language not in CLIENT_LANGUAGES or language == self._config.client_language:
+            return
+
+        was_running = self._engine is not None
+        if was_running:
+            self._stop_engine()
+
+        self._config.client_language = language
+        config_module.save(self._config)
+
+        if was_running and self._start_engine():
+            self.start_stop_button.setText("Стоп")
+            self.hide()
+        else:
+            self._refresh_start_button_enabled()
+
+    def _start_database_check(self) -> None:
+        self.database_status_label.setText("База комбинаций: проверка PoE2DB…")
+        self._database_check_worker = _DatabaseCheckWorker(self)
+        self._database_check_worker.finished_ok.connect(self._on_database_check_done)
+        self._database_check_worker.failed.connect(self._on_database_check_failed)
+        self._database_check_worker.start()
+
+    def _on_database_check_done(self, result: dict) -> None:
+        self._database_check_result = result
+        database_count = result["database_count"]
+        source_rows = result["source_rows"]
+        source_unique = result["source_unique_count"]
+        missing_count = result["missing_count"]
+
+        if result["source_has_more"] and missing_count:
+            self.database_status_label.setText(
+                f"База: {database_count} записей · PoE2DB: {source_rows} строк / "
+                f"{source_unique} уникальных · новых: {missing_count}"
+            )
+            if not self._database_prompt_shown:
+                self._database_prompt_shown = True
+                self._offer_database_update(result)
+        elif missing_count:
+            self.database_status_label.setText(
+                f"Локальная база: {database_count} · PoE2DB: {source_unique} уникальных. "
+                "Источник не больше базы — обновление не предлагается."
+            )
+        else:
+            self.database_status_label.setText(
+                f"База комбинаций актуальна: {database_count} записей "
+                f"(PoE2DB: {source_unique} уникальных)"
+            )
+
+    def _on_database_check_failed(self, message: str) -> None:
+        self.database_status_label.setText(
+            "База комбинаций: проверка PoE2DB недоступна; используется локальная база"
+        )
+        print(f"[database] startup check failed: {message}")
+
+    def _offer_database_update(self, result: dict) -> None:
+        message = QMessageBox(self)
+        message.setWindowTitle("Доступно обновление базы комбинаций")
+        message.setText(
+            f"PoE2DB содержит {result['source_rows']} строк "
+            f"({result['source_unique_count']} уникальных наград).\n"
+            f"В локальной базе: {result['database_count']}.\n"
+            f"Не хватает записей: {result['missing_count']}.\n\n"
+            "Добавить новые записи сейчас?"
+        )
+        message.setInformativeText(
+            f"{result['legacy_only_count']} существующих записей сейчас не показаны "
+            "на PoE2DB — они останутся в базе. Старые названия и переводы не "
+            "перезаписываются. Перед обновлением будет создан файл .json.bak."
+        )
+        update_button = message.addButton("Обновить базу", QMessageBox.AcceptRole)
+        message.addButton("Позже", QMessageBox.RejectRole)
+        message.setDefaultButton(update_button)
+        message.exec()
+
+        if message.clickedButton() is not update_button:
+            return
+
+        was_running = self._engine is not None
+        if was_running:
+            self._stop_engine()
+
+        try:
+            update = update_database(DATABASE_PATH, result["source_records"])
+            self.database_status_label.setText(
+                f"База обновлена: +{update['added_count']} · всего {update['new_count']}"
+            )
+            print(
+                f"[database] updated: added={update['added_count']} "
+                f"total={update['new_count']} backup={update['backup_path']}"
+            )
+            if was_running and self._start_engine():
+                self.start_stop_button.setText("Стоп")
+                self.hide()
+        except Exception as ex:
+            self.database_status_label.setText("Ошибка обновления базы комбинаций")
+            QMessageBox.warning(
+                self,
+                "Ошибка обновления базы",
+                f"Не удалось обновить локальную базу:\n{ex}",
+            )
 
     def _update_region_label(self) -> None:
         if self._config.is_calibrated:
@@ -545,8 +1018,13 @@ class MainWindow(QWidget):
         if not self._config.is_calibrated or self._repo is None or self._repo.item_count == 0:
             return False
 
-        self._overlay = PriceOverlay(self._config.region.as_tuple())
+        self._overlay = _KalguuranPriceOverlay(self._config.region.as_tuple())
+        self._trade_overlay = KalguuranTradeOverlay(
+            anchor=self._overlay,
+            league=self._config.league_name,
+        )
         self._bridge.state_changed.connect(self._overlay.update_state)
+        self._bridge.state_changed.connect(self._trade_overlay.update_state)
         self._engine = ScanEngine(
             region=self._config.region.as_tuple(),
             tessdata_dir=TESSDATA_DIR,
@@ -554,7 +1032,8 @@ class MainWindow(QWidget):
             price_repo=self._repo,
             log_path=LOG_PATH,
             on_state=self._on_engine_state,
-            debug=True,
+            debug=False,
+            language=self._config.client_language,
         )
         self._engine.start()
         return True
@@ -564,11 +1043,22 @@ class MainWindow(QWidget):
             self._engine.stop_and_wait()
             self._engine = None
 
+        if self._trade_overlay is not None:
+            try:
+                self._bridge.state_changed.disconnect(self._trade_overlay.update_state)
+            except (RuntimeError, TypeError):
+                pass
+            self._trade_overlay.hide()
+            self._trade_overlay.clearMask()
+            self._trade_overlay.deleteLater()
+            self._trade_overlay = None
+
         if self._overlay is not None:
             try:
                 self._bridge.state_changed.disconnect(self._overlay.update_state)
             except (RuntimeError, TypeError):
                 pass
+            self._overlay.set_companion_overlay(None)
             self._overlay.hide()
             self._overlay = None
 

@@ -19,6 +19,8 @@ import requests
 DEFAULT_CONFIG_PATH = "config.json"
 LEAGUE_CACHE_PATH = ".league_cache.json"
 DEFAULT_HOTKEY = "f5"
+DEFAULT_CLIENT_LANGUAGE = "ru"
+CLIENT_LANGUAGES = {"ru": "Русский", "en": "English"}
 
 _POE_NINJA_LEAGUES_URL = "https://poe.ninja/poe2/api/economy/leagues"
 _LEAGUE_REQUEST_TIMEOUT = 10.0
@@ -153,6 +155,7 @@ class AppConfig:
     league_name: str = DEFAULT_LEAGUE
     region: Region = field(default_factory=Region)
     start_stop_hotkey: str = DEFAULT_HOTKEY
+    client_language: str = DEFAULT_CLIENT_LANGUAGE
 
     @property
     def is_calibrated(self) -> bool:
@@ -191,10 +194,15 @@ def load(path: str = DEFAULT_CONFIG_PATH) -> AppConfig:
     if AVAILABLE_LEAGUES and saved_league not in LEAGUE_IDS_BY_NAME:
         saved_league = DEFAULT_LEAGUE
 
+    saved_language = str(data.get("client_language", DEFAULT_CLIENT_LANGUAGE)).lower()
+    if saved_language not in CLIENT_LANGUAGES:
+        saved_language = DEFAULT_CLIENT_LANGUAGE
+
     return AppConfig(
         league_name=saved_league,
         region=region,
         start_stop_hotkey=str(data.get("start_stop_hotkey", DEFAULT_HOTKEY)),
+        client_language=saved_language,
     )
 
 
@@ -203,6 +211,7 @@ def save(config: AppConfig, path: str = DEFAULT_CONFIG_PATH) -> None:
         "league_name": config.league_name,
         "region": asdict(config.region),
         "start_stop_hotkey": config.start_stop_hotkey,
+        "client_language": config.client_language,
     }
     Path(path).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 

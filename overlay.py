@@ -21,8 +21,9 @@ _DIE_GAME = "DIE_GAME_MARKER"
 
 
 def _is_die_game_reward(name: str) -> bool:
-    """True для наград с элементом рандома (уникальные предметы, случайная валюта)."""
-    return "unique" in name or ("random" in name and "currency" in name)
+    """True для уникальных наград и рецептов со случайной валютой."""
+    normalized = name.casefold()
+    return "unique" in normalized or ("random" in normalized and "currency" in normalized)
 
 
 @dataclass
@@ -141,7 +142,9 @@ class PriceOverlay(QWidget):
         # Фон оверлея
         if self._config.bg_alpha > 0:
             bg = QColor(0, 0, 0, self._config.bg_alpha)
-            painter.fillRect(self.rect(), bg)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(bg)
+            painter.drawRoundedRect(self.rect(), 4, 4)
 
         font = QFont(self._config.font_family, self._config.font_size)
         font.setBold(True)

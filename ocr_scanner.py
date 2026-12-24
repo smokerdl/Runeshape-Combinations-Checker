@@ -1,18 +1,18 @@
 """
 ocr_scanner.py
 
-Windows.Media.Ocr (WinRT) backend — заменяет tesserocr.
+Windows.Media.Ocr (WinRT) backend for Russian and English game clients.
 
-Время одного скана: ~30-80мс против ~900мс у Tesseract.
-Нет внешних зависимостей — использует встроенный Windows OCR API.
+The OCR engine uses the language selected in the application settings:
+  ru -> ru-RU
+  en -> en-US
 
-Требования:
-  pip install winrt-Windows.Media.Ocr winrt-Windows.Graphics.Imaging winrt-Windows.Storage.Streams
-  Установленный языковой пакет RU:
-    Windows Settings → Time & Language → Language & region → Add a language → Русский
-    (Убедитесь что стоит галочка "Basic typing" для русского)
+Requirements:
+  Install the project requirements from requirements.txt.
+  Install the matching Windows OCR language pack:
+    Settings -> Time & language -> Language & region -> Add a language.
 
-Совместимость: Windows 10 версии 1803+ / Windows 11.
+Compatibility: Windows 10 version 1803+ / Windows 11.
 
 ВАЖНО — параметр tessdata_dir в конструкторе сохранён для обратной совместимости
 с scan_engine.py, но игнорируется — WinRT не нуждается в файлах модели.
@@ -55,7 +55,7 @@ UPSCALE_FACTOR = 2
 # --- Фильтрация строк ---
 MIN_NAME_LENGTH  = 4
 MIN_WORD_LENGTH  = 4
-PANEL_HEADER_MARKER = "рунотворческие"
+PANEL_HEADER_MARKERS = ("рунотворческие", "runeshape combinations")
 
 # Фиктивный confidence — WinRT не возвращает уверенность, используем 90
 WINRT_CONFIDENCE = 90.0
@@ -63,8 +63,12 @@ WINRT_CONFIDENCE = 90.0
 # Y-допуск (в координатах исходного изображения) для объединения строк
 MERGE_Y_TOLERANCE = 25
 
-# Языки OCR в порядке приоритета
-_OCR_LANGUAGES = ["ru-RU", "ru", "ru-RU-x-t-i0-handwrit"]
+# Требуемый OCR-язык выбирается по языку клиента игры. Нельзя молча
+# переключаться на системный язык: это может распознавать игру не тем алфавитом.
+_OCR_LANGUAGES = {
+    "ru": ("ru-RU", "ru"),
+    "en": ("en-US", "en"),
+}
 
 
 @dataclass
@@ -96,16 +100,14 @@ def _has_long_word(text: str, min_len: int) -> bool:
     return False
 
 
-def _check_winrt() -> None:
-    """Проверяет доступность WinRT и даёт понятную ошибку если нет."""
+def _check_winrt(language: str) -> None:
+    """Проверяет WinRT и допустимый язык распознавания."""
+    if language not in _OCR_LANGUAGES:
+        raise ValueError("OCR language must be 'ru' or 'en'.")
     if not _WINRT_AVAILABLE:
         raise RuntimeError(
-            "\n\nWinRT OCR недоступен. Установите пакеты:\n"
-            "  pip install winrt-Windows.Media.Ocr "
-            "winrt-Windows.Graphics.Imaging "
-            "winrt-Windows.Storage.Streams\n\n"
-            "И убедитесь что в Windows установлен русский языковой пакет:\n"
-            "  Settings → Time & Language → Language & region → Add a language → Русский\n"
+            "WinRT OCR is unavailable. Install the project requirements "
+            "and the matching Windows OCR language pack."
         )
 
 
@@ -120,44 +122,43 @@ class OcrScanner:
       scanner.close()
     """
 
-    def __init__(self, tessdata_dir: str, log: Callable | None = None, debug: bool = False):
-        _check_winrt()
+    def __init__(
+        self,
+        tessdata_dir: str,
+        log: Callable | None = None,
+        debug: bool = False,
+        language: str = "ru",
+    ):
+        _check_winrt(language)
 
-        self._tessdata_dir = tessdata_dir  # не используется, сохранён для совместимости
-        self._log   = log or (lambda msg: None)
+        self._tessdata_dir = tessdata_dir  # retained for constructor compatibility
+        self._log = log or (lambda msg: None)
         self._debug = debug
+        self._language = language
         self._engine: OcrEngine | None = None
 
-        # Создаём собственный event loop для этого потока
         self._loop = asyncio.new_event_loop()
         asyncio.set_event_loop(self._loop)
-
         self._engine = self._loop.run_until_complete(self._init_engine())
 
     async def _init_engine(self) -> OcrEngine:
-        """Инициализирует OcrEngine с русским языком."""
-        # Перебираем языки в порядке приоритета
-        for lang_tag in _OCR_LANGUAGES:
+        """Create a WinRT OCR engine for the selected game-client language."""
+        for lang_tag in _OCR_LANGUAGES[self._language]:
             try:
                 lang = Language(lang_tag)
                 if OcrEngine.is_language_supported(lang):
                     engine = OcrEngine.try_create_from_language(lang)
                     if engine is not None:
-                        self._log(f"[WinRT OCR] движок инициализирован: {lang_tag}")
+                        self._log(f"[WinRT OCR] initialized: {lang_tag}")
                         return engine
-            except Exception:
-                continue
+            except Exception as exc:
+                self._log(f"[WinRT OCR] {lang_tag} unavailable: {exc}")
 
-        # Последний вариант — системный язык пользователя
-        engine = OcrEngine.try_create_from_user_profile_languages()
-        if engine is not None:
-            self._log("[WinRT OCR] движок инициализирован: системный язык")
-            return engine
-
+        display_name = "Russian" if self._language == "ru" else "English"
         raise RuntimeError(
-            "Windows.Media.Ocr: не удалось создать движок для русского языка.\n"
-            "Установите языковой пакет:\n"
-            "  Settings → Time & Language → Language & region → Add a language → Русский"
+            f"Windows OCR does not have the {display_name} language pack. "
+            "Install it in Windows Settings → Time & language → Language & region "
+            "→ Add a language, then restart the checker."
         )
 
     def __enter__(self) -> "OcrScanner":
@@ -237,7 +238,7 @@ class OcrScanner:
                     reject = "short"
                 elif not _has_long_word(normalized, MIN_WORD_LENGTH):
                     reject = "noword"
-                elif PANEL_HEADER_MARKER in normalized:
+                elif any(marker in normalized for marker in PANEL_HEADER_MARKERS):
                     reject = "header"
 
             label = f"y={center_y} conf={WINRT_CONFIDENCE:.0f} '{raw_text}'"

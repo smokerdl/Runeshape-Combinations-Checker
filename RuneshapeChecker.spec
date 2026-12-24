@@ -19,6 +19,7 @@ hiddenimports = [
     'screen_capture',
     'calibration',
     'config',
+    'runeshape_database',
     'pynput.keyboard._win32',
     'pynput.mouse._win32',
     'mss.windows',
