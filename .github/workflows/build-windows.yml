@@ -4,6 +4,9 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+  create:
+    branches:
+      - 'v*'
 
 permissions:
   contents: read
@@ -43,15 +46,97 @@ jobs:
       - name: Verify build output
         shell: powershell
         run: |
-          if (-not (Test-Path '.pyinstaller-dist\RuneshapeChecker\RuneshapeChecker.exe')) {
+          $dist = '.pyinstaller-dist\RuneshapeChecker'
+          if (-not (Test-Path "$dist\RuneshapeChecker.exe")) {
             throw 'Build failed: RuneshapeChecker.exe was not created.'
           }
-          Get-ChildItem '.pyinstaller-dist\RuneshapeChecker' -Recurse | Select-Object FullName, Length
+          if (-not (Test-Path "$dist\_internal\Runeshape_Combinations.json")) {
+            throw 'Build failed: bundled combination database is missing.'
+          }
+          if (Test-Path "$dist\_internal\tessdata") {
+            throw 'Build failed: obsolete Tesseract data unexpectedly included.'
+          }
+          Get-ChildItem $dist -Recurse | Select-Object FullName, Length
 
-      - name: Upload artifact
+      - name: Upload Windows build artifact
         uses: actions/upload-artifact@v4
         with:
           name: RuneshapeChecker-Windows
           path: .pyinstaller-dist/RuneshapeChecker/
           if-no-files-found: error
           retention-days: 14
+
+      - name: Prepare portable release ZIP
+        if: startsWith(github.ref, 'refs/heads/v')
+        shell: powershell
+        run: |
+          $version = $env:GITHUB_REF_NAME
+          if ($version -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Release branch must be named vMAJOR.MINOR.PATCH; received: $version"
+          }
+
+          $source = '.pyinstaller-dist\RuneshapeChecker'
+          $stage = Join-Path $env:RUNNER_TEMP 'RuneshapeChecker'
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          Copy-Item "$source\*" $stage -Recurse -Force
+          Copy-Item 'README.md' (Join-Path $stage 'README.md') -Force
+
+          # Do not publish any machine-specific runtime state if it exists.
+          Get-ChildItem $stage -Recurse -Force -File |
+            Where-Object { $_.Name -in @('config.json', '.league_cache.json', 'scan_log.txt') -or $_.Name -like '*.json.bak' } |
+            Remove-Item -Force
+
+          if (-not (Test-Path (Join-Path $stage '_internal\Runeshape_Combinations.json'))) {
+            throw 'Portable package is missing Runeshape_Combinations.json.'
+          }
+
+          $archive = "RuneshapeChecker-$version-Windows-x64.zip"
+          if (Test-Path $archive) { Remove-Item $archive -Force }
+          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $archive -CompressionLevel Optimal
+          Get-FileHash $archive -Algorithm SHA256 | Format-List
+          Get-Item $archive | Select-Object FullName, Length
+
+      - name: Upload portable release archive artifact
+        if: startsWith(github.ref, 'refs/heads/v')
+        uses: actions/upload-artifact@v4
+        with:
+          name: RuneshapeChecker-Release-ZIP
+          path: RuneshapeChecker-${{ github.ref_name }}-Windows-x64.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/heads/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download portable release archive
+        uses: actions/download-artifact@v4
+        with:
+          name: RuneshapeChecker-Release-ZIP
+          path: release-assets
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          target_commitish: ${{ github.sha }}
+          name: Runeshape Combinations Checker ${{ github.ref_name }}
+          files: release-assets/RuneshapeChecker-${{ github.ref_name }}-Windows-x64.zip
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+
+      - name: Delete temporary release branch
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const branch = context.ref.replace("refs/heads/", "");
+            await github.rest.git.deleteRef({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: "heads/" + branch,
+            });
