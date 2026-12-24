@@ -263,5 +263,40 @@ class BilingualTranslatorTests(unittest.TestCase):
         self.assertIsNone(match)
 
 
+    def test_repository_database_resolves_swift_and_expansive_alloys_separately(self):
+        database_path = Path(__file__).resolve().parents[1] / "Runeshape_Combinations.json"
+        translator = RuTranslator(str(database_path), language="ru")
+        light_label = "\u041b\u0451\u0433\u043a\u0438\u0439 \u0441\u043f\u043b\u0430\u0432"
+        no_diaeresis_label = "\u041b\u0435\u0433\u043a\u0438\u0439 \u0441\u043f\u043b\u0430\u0432"
+        expansive_label = "\u042d\u043a\u0441\u043f\u0430\u043d\u0441\u0438\u0432\u043d\u044b\u0439 \u0441\u043f\u043b\u0430\u0432"
+
+        light_alloy, _ = translator.try_translate_detailed(light_label)
+        expansive_alloy, _ = translator.try_translate_detailed(expansive_label)
+        no_diaeresis_alloy, _ = translator.try_translate_detailed(no_diaeresis_label)
+
+        self.assertIsNotNone(light_alloy)
+        self.assertEqual(light_alloy.en_name, "swift alloy")
+        self.assertTrue(light_alloy.exact)
+
+        self.assertIsNotNone(expansive_alloy)
+        self.assertEqual(expansive_alloy.en_name, "expansive alloy")
+        self.assertTrue(expansive_alloy.exact)
+
+        self.assertIsNotNone(no_diaeresis_alloy)
+        self.assertEqual(no_diaeresis_alloy.en_name, "swift alloy")
+        self.assertFalse(no_diaeresis_alloy.exact)
+
+    def test_repairs_observed_liberation_rune_ocr_corruption(self):
+        database_path = Path(__file__).resolve().parents[1] / "Runeshape_Combinations.json"
+        translator = RuTranslator(str(database_path), language="ru")
+
+        match, multiplier = translator.try_translate_detailed("гуна освоб0>кдения (1)")
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "rune of liberation")
+        self.assertTrue(match.exact)
+        self.assertEqual(multiplier, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
