@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 import os
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 
@@ -86,7 +87,10 @@ def main() -> None:
         app.setQuitOnLastWindowClosed(False)
 
         window = MainWindow()
+        window.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         window.show()
+        window.raise_()
+        window.activateWindow()
 
         sys.exit(app.exec())
     finally:
