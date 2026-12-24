@@ -1034,5 +1034,209 @@
     {
         "en": "Warding Rune of Symbiosis",
         "ru": "Барьерная руна симбиоза"
+    },
+    {
+        "en": "Rain of Blades (Level 20)",
+        "ru": "Дождь клинков (Level 20)"
+    },
+    {
+        "en": "Wardbound Minions (Level 20)",
+        "ru": "Барьерные приспешники (Level 20)"
+    },
+    {
+        "en": "Voltaic Barrier (Level 20)",
+        "ru": "Электрический барьер (Level 20)"
+    },
+    {
+        "en": "Hollow Shell (Level 20)",
+        "ru": "Пустая оболочка (Level 20)"
+    },
+    {
+        "en": "Explosive Transmutation (Level 20)",
+        "ru": "Взрывное преображение (Level 20)"
+    },
+    {
+        "en": "Animus Splinters (Level 20)",
+        "ru": "Осколки анимы (Level 20)"
+    },
+    {
+        "en": "Greater Exalted Orb (Level 20)",
+        "ru": "Большая сфера возвышения (Level 20)"
+    },
+    {
+        "en": "Skyfall (Level 20)",
+        "ru": "Падение небес (Level 20)"
+    },
+    {
+        "en": "Triskelion Cascade (Level 20)",
+        "ru": "Каскад Трискелиона (Level 20)"
+    },
+    {
+        "en": "Runic Reprieve (Level 20)",
+        "ru": "Рунное отведение (Level 20)"
+    },
+    {
+        "en": "Leylines (Level 20)",
+        "ru": "Силовые линии (Level 20)"
+    },
+    {
+        "en": "Animus Exchange (Level 20)",
+        "ru": "Обмен анимой (Level 20)"
+    },
+    {
+        "en": "Verisium Manifestations (Level 20)",
+        "ru": "Веризиевые проявления (Level 20)"
+    },
+    {
+        "en": "Powered by Verisium (Level 20)",
+        "ru": "Питание веризием (Level 20)"
+    },
+    {
+        "en": "Remnants of Kalguur (Level 20)",
+        "ru": "Реликты Калгуура (Level 20)"
+    },
+    {
+        "en": "Grim Pillars (Level 20)",
+        "ru": "Мрачные столпы (Level 20)"
+    },
+    {
+        "en": "Bitter Dead (Level 20)",
+        "ru": "Стылые трупы (Level 20)"
+    },
+    {
+        "en": "Conductive Runes (Level 20)",
+        "ru": "Проводящие руны (Level 20)"
+    },
+    {
+        "en": "Repulsion (Level 20)",
+        "ru": "Отталкивание (Level 20)"
+    },
+    {
+        "en": "Frostflame Nova (Level 20)",
+        "ru": "Кольцо морозного пламени (Level 20)"
+    },
+    {
+        "en": "Fragments Of The Past (Level 20)",
+        "ru": "Фрагменты прошлого (Level 20)"
+    },
+    {
+        "en": "Eternal March (Level 20)",
+        "ru": "Вечный марш (Level 20)"
+    },
+    {
+        "en": "Detonate Living (Level 20)",
+        "ru": "Взрывная агония (Level 20)"
+    },
+    {
+        "en": "Ancient Rune of Mechanism",
+        "ru": "Древняя руна механизма"
+    },
+    {
+        "en": "Ancient Rune of Blades",
+        "ru": "Древняя руна клинков"
+    },
+    {
+        "en": "Ancient Rune of Extraction",
+        "ru": "Древняя руна извлечения"
+    },
+    {
+        "en": "Rune of Liberation",
+        "ru": "Руна освобождения"
+    },
+    {
+        "en": "Unique Sword",
+        "ru": "Уникальный меч"
+    },
+    {
+        "en": "Warding Rune of Desperation",
+        "ru": "Барьерная руна отчаяния"
+    },
+    {
+        "en": "Warding Rune of Disintegration",
+        "ru": "Барьерная руна расщепления"
+    },
+    {
+        "en": "Warding Rune of Reinforcement",
+        "ru": "Барьерная руна укрепления"
+    },
+    {
+        "en": "Verisium Pile",
+        "ru": "Груда веризия"
+    },
+    {
+        "en": "Scouring Flame",
+        "ru": "Очищающее пламя"
+    },
+    {
+        "en": "Expansive Alloy",
+        "ru": "Экспансивный сплав"
+    },
+    {
+        "en": "Protective Alloy",
+        "ru": "Защитный сплав"
+    },
+    {
+        "en": "Greater Charging Rune",
+        "ru": "Большая руна заряда"
+    },
+    {
+        "en": "Greater Ward Rune",
+        "ru": "Большая руна барьера"
+    },
+    {
+        "en": "Greater Stone Rune",
+        "ru": "Большая руна камня"
+    },
+    {
+        "en": "Greater Robust Rune",
+        "ru": "Большая руна мощи"
+    },
+    {
+        "en": "Greater Inspiration Rune",
+        "ru": "Большая руна вдохновения"
+    },
+    {
+        "en": "Greater Mind Rune",
+        "ru": "Большая руна разума"
+    },
+    {
+        "en": "Greater Storm Rune",
+        "ru": "Большая руна шторма"
+    },
+    {
+        "en": "Greater Rebirth Rune",
+        "ru": "Большая руна перерождения"
+    },
+    {
+        "en": "Greater Body Rune",
+        "ru": "Большая руна тела"
+    },
+    {
+        "en": "Greater Resolve Rune",
+        "ru": "Большая руна решительности"
+    },
+    {
+        "en": "Greater Desert Rune",
+        "ru": "Большая руна пустыни"
+    },
+    {
+        "en": "Greater Iron Rune",
+        "ru": "Большая руна железа"
+    },
+    {
+        "en": "Greater Adept Rune",
+        "ru": "Большая руна искусности"
+    },
+    {
+        "en": "Greater Glacial Rune",
+        "ru": "Большая руна ледника"
+    },
+    {
+        "en": "Greater Vision Rune",
+        "ru": "Большая руна видения"
+    },
+    {
+        "en": "Charging Rune",
+        "ru": "Руна заряда"
     }
 ]

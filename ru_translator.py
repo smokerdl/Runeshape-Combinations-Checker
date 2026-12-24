@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import unicodedata
 from dataclasses import dataclass
 
 from rapidfuzz import fuzz, process
@@ -16,6 +17,14 @@ from rapidfuzz import fuzz, process
 
 _CATEGORY_PREFIX_RE = re.compile(
     r"(Умение|Поддержка|Skill|Support)\s*:\s*",
+    re.IGNORECASE,
+)
+# Runeshape rows may wrap a normal skill name in a level label. Keep the
+# level as metadata while resolving the underlying gem through the dictionary.
+_LEVEL_PREFIX_RE = re.compile(
+    # The OCR crop sometimes drops the first character of 'Уровень'.
+    # 'умения 20:' is the stable part of the marker, so accept it on its own.
+    r"(?:уровень\s+умения|умения|skill\s+level|level)\s*(\d+)\s*[:：]\s*",
     re.IGNORECASE,
 )
 _PAREN_SUFFIX_RE = re.compile(r"\(([^()]*)\)\s*$")
@@ -37,6 +46,7 @@ FUZZY_THRESHOLD_EN = 0.93
 FUZZY_MAX_LEN_DIFF = 5
 FUZZY_MIN_MARGIN = 3.0
 _LEVEL_WORDS = ("уровень", "level")
+_CANONICAL_LEVEL_SUFFIX_RE = re.compile(r"^(.*?)\s+(?:уровень|level)\s+(\d+)$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -46,6 +56,7 @@ class TranslationMatch:
     exact: bool
     method: str
     score: float = 1.0
+    gem_level: int | None = None
 
 
 def normalize(text: str) -> str:
@@ -94,6 +105,48 @@ def strip_category_prefix(text: str) -> str:
     """Remove OCR noise before RU/EN Skill:/Support: labels."""
     match = _CATEGORY_PREFIX_RE.search(text)
     return text[match.end():] if match else text
+
+
+def _split_skill_level_prefix(text: str) -> tuple[str, int | None]:
+    """Return the underlying gem label and an optional explicit gem level."""
+    match = _LEVEL_PREFIX_RE.search(text)
+    if match is None:
+        return text, None
+    return text[match.end():].strip(), int(match.group(1))
+
+
+def _split_canonical_level_suffix(en_name: str) -> tuple[str, int | None]:
+    """Extract a level suffix from a dictionary's canonical name."""
+    match = _CANONICAL_LEVEL_SUFFIX_RE.fullmatch(en_name)
+    if match is None:
+        return en_name, None
+    return match.group(1).strip(), int(match.group(2))
+
+
+def _repair_common_ocr_glyphs(text: str) -> str:
+    """Repair only a recurring OCR split inside the word 'Unique'."""
+    value = text.replace("±", "i")
+    return re.sub(r"\bun[\W_]+que\b", "unique", value, flags=re.IGNORECASE)
+
+
+def _dominant_script_locale(text: str) -> str | None:
+    """Identify whether OCR text is predominantly Latin (EN) or Cyrillic (RU)."""
+    latin = 0
+    cyrillic = 0
+    for char in text:
+        if not char.isalpha():
+            continue
+        char_name = unicodedata.name(char, "")
+        if "LATIN" in char_name:
+            latin += 1
+        elif "CYRILLIC" in char_name:
+            cyrillic += 1
+
+    if latin >= 3 and latin >= cyrillic * 1.5:
+        return "en"
+    if cyrillic >= 3 and cyrillic >= latin * 1.5:
+        return "ru"
+    return None
 
 
 class RuTranslator:
@@ -171,47 +224,76 @@ class RuTranslator:
         return self._language
 
     def try_translate_detailed(self, raw_ocr_text: str) -> tuple[TranslationMatch | None, int]:
-        """Return a match and quantity; unrecognized OCR text returns (None, 1)."""
-        no_prefix = strip_category_prefix(raw_ocr_text)
-        name_text, multiplier = split_quantity_suffix(no_prefix)
-        key = normalize(name_text)
+        """Return a dictionary match and quantity; unknown OCR text is rejected."""
+        no_category = strip_category_prefix(raw_ocr_text)
+        gem_text, gem_level = _split_skill_level_prefix(no_category)
+        name_text, multiplier = split_quantity_suffix(gem_text)
+        repaired_name = _repair_common_ocr_glyphs(name_text)
+        key = normalize(repaired_name)
         if not key:
             return None, multiplier
 
-        if key in self._dict:
-            en_name = self._dict[key]
-            self._log(
-                f"[Translator] EXACT {self._language} '{raw_ocr_text.strip()}' "
-                f"-> '{en_name}' x{multiplier}"
-            )
-            return TranslationMatch(en_name, multiplier, True, "exact"), multiplier
+        # OCR can read Latin reward names on an RU client (and vice versa).
+        # Prefer the dictionary matching the actual script, while retaining the
+        # selected locale whenever the text is mixed or ambiguous.
+        detected_locale = _dominant_script_locale(repaired_name)
+        lookup_order = (
+            [detected_locale, self._language]
+            if detected_locale and detected_locale != self._language
+            else [self._language]
+        )
 
-        # Do not fuzzy-match levelled gems across adjacent levels.
-        has_level = any(word in key for word in _LEVEL_WORDS)
-        if not has_level:
-            threshold = FUZZY_THRESHOLD_RU if self._language == "ru" else FUZZY_THRESHOLD_EN
-            best_key, score = self._best_fuzzy(key, threshold)
-            if best_key is not None:
-                en_name = self._dict[best_key]
+        has_level = gem_level is not None or any(word in key for word in _LEVEL_WORDS)
+        for locale in lookup_order:
+            dictionary = self._dicts[locale]
+            if key in dictionary:
+                en_name, dictionary_level = _split_canonical_level_suffix(dictionary[key])
+                if gem_level is not None and dictionary_level is not None and gem_level != dictionary_level:
+                    self._log(
+                        f"[Translator] conflicting gem levels in '{raw_ocr_text.strip()}': "
+                        f"OCR={gem_level}, dictionary={dictionary_level}"
+                    )
+                    return None, multiplier
+                resolved_level = gem_level if gem_level is not None else dictionary_level
                 self._log(
-                    f"[Translator] FUZZY {self._language} '{raw_ocr_text.strip()}' "
-                    f"-> '{en_name}' score={score:.2f} x{multiplier}"
+                    f"[Translator] EXACT {locale} '{raw_ocr_text.strip()}' "
+                    f"-> '{en_name}' gem_level={resolved_level} x{multiplier}"
+                    + (" (script fallback)" if locale != self._language else "")
                 )
                 return (
-                    TranslationMatch(en_name, multiplier, False, "fuzzy", score),
+                    TranslationMatch(
+                        en_name, multiplier, True, "exact", gem_level=resolved_level
+                    ),
                     multiplier,
                 )
-        else:
+
+            # Never fuzzy-match levelled names: adjacent gem levels can have
+            # different prices even when their labels differ by one character.
+            if has_level:
+                continue
+
+            threshold = FUZZY_THRESHOLD_RU if locale == "ru" else FUZZY_THRESHOLD_EN
+            best_key, score = self._best_fuzzy(key, threshold, dictionary=dictionary)
+            if best_key is not None:
+                en_name = dictionary[best_key]
+                self._log(
+                    f"[Translator] FUZZY {locale} '{raw_ocr_text.strip()}' "
+                    f"-> '{en_name}' score={score:.2f} x{multiplier}"
+                    + (" (script fallback)" if locale != self._language else "")
+                )
+                return TranslationMatch(en_name, multiplier, False, "fuzzy", score), multiplier
+
+        if has_level:
             self._log(
                 f"[Translator] level marker in '{raw_ocr_text.strip()}'; "
                 "fuzzy matching skipped"
             )
 
         # Deliberately no suffix matching: accepting arbitrary text that merely
-        # ends with a known item name was a source of false in-game detections.
+        # ends with a known item name remains forbidden.
         self._log(
             f"[Translator] no match for '{raw_ocr_text.strip()}' "
-            f"(locale={self._language}, key='{key}')"
+            f"(locale={self._language}, detected={detected_locale}, key='{key}')"
         )
         return None, multiplier
 
@@ -220,10 +302,16 @@ class RuTranslator:
         match, multiplier = self.try_translate_detailed(raw_ocr_text)
         return (match.en_name if match else None, multiplier)
 
-    def _best_fuzzy(self, key: str, threshold: float) -> tuple[str | None, float]:
+    def _best_fuzzy(
+        self,
+        key: str,
+        threshold: float,
+        dictionary: dict[str, str] | None = None,
+    ) -> tuple[str | None, float]:
+        source = dictionary if dictionary is not None else self._dict
         candidates = [
             candidate
-            for candidate in self._dict
+            for candidate in source
             if abs(len(candidate) - len(key)) <= FUZZY_MAX_LEN_DIFF
         ]
         if not candidates:

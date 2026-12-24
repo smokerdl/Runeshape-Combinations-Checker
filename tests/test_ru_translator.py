@@ -21,6 +21,12 @@ class BilingualTranslatorTests(unittest.TestCase):
                         "ru": "Неогранённый камень умения (уровень 19)",
                     },
                     {"en": "5x Random Currency", "ru": "5 шт. случайной валюты"},
+                    {"en": "Unique Quarterstaff", "ru": "Уникальный боевой посох"},
+                    {"en": "Very Rare Unique item", "ru": "Очень редкий уникальный предмет"},
+                    {"en": "Wardbound Minions", "ru": "Барьерные приспешники"},
+                    {"en": "Explosive Transmutation", "ru": "Взрывное преображение"},
+                    {"en": "Repulsion", "ru": "Отталкивание"},
+                    {"en": "Repulsion (Level 20)", "ru": "Отталкивание (Level 20)"},
                 ],
                 ensure_ascii=False,
             ),
@@ -49,6 +55,97 @@ class BilingualTranslatorTests(unittest.TestCase):
         self.assertEqual(match.en_name, "orb of annulment")
         self.assertTrue(match.exact)
         self.assertEqual(multiplier, 3)
+
+    def test_russian_client_uses_english_dictionary_for_latin_ocr(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        match, _ = translator.try_translate_detailed("Unique Quarterstaff")
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "unique quarterstaff")
+        self.assertTrue(match.exact)
+
+    def test_russian_client_repairs_split_unique_and_fuzzy_english_ocr(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        for raw in ("Un±que Quarterstafft", "Unique Quarterstaf", "Very Rare Unique itemt"):
+            with self.subTest(raw=raw):
+                match, _ = translator.try_translate_detailed(raw)
+                self.assertIsNotNone(match)
+                self.assertIn(match.en_name, {"unique quarterstaff", "very rare unique item"})
+                self.assertFalse(match.exact)
+
+    def test_english_client_uses_russian_dictionary_for_cyrillic_ocr(self):
+        translator = RuTranslator(str(self.database_path), language="en")
+        match, _ = translator.try_translate_detailed("Уникальный боевой посох")
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "unique quarterstaff")
+        self.assertTrue(match.exact)
+
+    def test_script_fallback_does_not_restore_suffix_matching(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        match, _ = translator.try_translate_detailed("I found a Unique Quarterstaff")
+        self.assertIsNone(match)
+
+    def test_unlevelled_skill_keeps_level_metadata_empty(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        match, _ = translator.try_translate_detailed("Отталкивание")
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "repulsion")
+        self.assertIsNone(match.gem_level)
+
+    def test_russian_skill_level_prefix_resolves_base_gem_and_preserves_level(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        for raw in (
+            "Уровень умения 20: Отталкивание",
+            "OCR noise Уровень умения 20: Отталкивание",
+        ):
+            with self.subTest(raw=raw):
+                match, multiplier = translator.try_translate_detailed(raw)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.en_name, "repulsion")
+                self.assertEqual(match.gem_level, 20)
+                self.assertTrue(match.exact)
+                self.assertEqual(multiplier, 1)
+
+    def test_truncated_russian_level_prefix_still_resolves_level_20_kalguuran_gems(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        cases = (
+            (
+                "ювень умения 20: Барьерные приспешники",
+                "wardbound minions",
+            ),
+            (
+                "ювень умения 20: Взрывное преображение",
+                "explosive transmutation",
+            ),
+            (
+                "умения 20: Барьерные приспешники",
+                "wardbound minions",
+            ),
+        )
+        for raw, expected_name in cases:
+            with self.subTest(raw=raw):
+                match, multiplier = translator.try_translate_detailed(raw)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.en_name, expected_name)
+                self.assertEqual(match.gem_level, 20)
+                self.assertTrue(match.exact)
+                self.assertEqual(multiplier, 1)
+
+    def test_english_skill_level_prefix_resolves_base_gem_and_preserves_level(self):
+        translator = RuTranslator(str(self.database_path), language="en")
+        for raw in ("Skill Level 20: Repulsion", "Level 20: Repulsion"):
+            with self.subTest(raw=raw):
+                match, _ = translator.try_translate_detailed(raw)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.en_name, "repulsion")
+                self.assertEqual(match.gem_level, 20)
+                self.assertTrue(match.exact)
+
+    def test_ru_dictionary_level_suffix_is_split_into_separate_metadata(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        match, _ = translator.try_translate_detailed("Отталкивание (Level 20)")
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "repulsion")
+        self.assertEqual(match.gem_level, 20)
 
     def test_levelled_names_do_not_fuzzy_match_adjacent_levels(self):
         translator = RuTranslator(str(self.database_path), language="en")

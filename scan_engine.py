@@ -71,6 +71,12 @@ class PriceRow:
     exact_match: bool = False       # price key matched exactly
     recognition_exact: bool = True  # OCR name matched the dictionary exactly
     recognized: bool = True
+    gem_level: int | None = None     # explicit level metadata; never part of name
+
+
+def _price_row_identity(row: PriceRow) -> tuple[str, int | None]:
+    """Stable identity includes gem level without contaminating its item name."""
+    return row.name, row.gem_level
 
 
 def _sample_brightness(image: Image.Image) -> int:
@@ -94,14 +100,26 @@ def _sample_brightness(image: Image.Image) -> int:
     return total // max(1, count)
 
 
-def _resolve_price(en_name: str, prices: dict[str, PriceEntry]) -> tuple[PriceEntry | None, bool]:
+def _resolve_price(
+    en_name: str,
+    prices: dict[str, PriceEntry],
+    gem_level: int | None = None,
+) -> tuple[PriceEntry | None, bool]:
     """
     Поиск цены: точное -> префиксное -> нечёткое.
 
-    КРИТИЧНО: для любого имени, содержащего "level" (самоцветы, Thaumaturgic Flux
-    и т.п.) — ТОЛЬКО точное совпадение, без fallback'ов. Соседние уровни могут
-    отличаться в цене в разы при разнице в названии в 1 символ (см. ТЗ 6.5).
+    КРИТИЧНО: для наград с gem_level выполняется только точный поиск по
+    нормализованному ключу "имя level N". Для старых канонических имён,
+    содержащих "level", также сохраняется только точное совпадение. Соседние
+    уровни могут сильно отличаться в цене (см. ТЗ 6.5).
     """
+    if gem_level is not None:
+        # poe.ninja keys are normalized; keep exact-level lookup only so a
+        # level-19 or unlevelled quote can never be used for a level-20 gem.
+        levelled_key = f"{en_name} level {int(gem_level)}"
+        entry = prices.get(levelled_key)
+        return (entry, True) if entry else (None, False)
+
     if "level" in en_name:
         entry = prices.get(en_name)
         return (entry, True) if entry else (None, False)
@@ -137,7 +155,7 @@ class _RowSlot:
     latest: PriceRow | None = None
     locked: bool = False
     locked_row: PriceRow | None = None
-    pending_name: str | None = None
+    pending_identity: tuple[str, int | None] | None = None
     pending_count: int = 0
     unseen: int = 0
 
@@ -331,7 +349,8 @@ class ScanEngine:
                 continue
 
             en_name = match.en_name
-            entry, price_exact = _resolve_price(en_name, prices)
+            gem_level = match.gem_level
+            entry, price_exact = _resolve_price(en_name, prices, gem_level=gem_level)
             if entry is not None:
                 result.append(PriceRow(
                     center_y=row.center_y,
@@ -343,6 +362,7 @@ class ScanEngine:
                     exalted_value=entry.exalted_value * multiplier,
                     exact_match=price_exact,
                     recognition_exact=match.exact,
+                    gem_level=gem_level,
                 ))
                 self._log(
                     f"  -> price found: '{en_name}' x{multiplier} "
@@ -358,6 +378,7 @@ class ScanEngine:
                     multiplier=multiplier,
                     has_price=False,
                     recognition_exact=match.exact,
+                    gem_level=gem_level,
                 ))
                 self._log(f"  -> known reward, but no poe.ninja price: '{en_name}'")
 
@@ -375,7 +396,7 @@ class ScanEngine:
             for sy, slot in slots.items():
                 if slot.locked and slot.locked_row is not None:
                     if abs(sy - read.center_y) <= MERGE_Y_TOLERANCE:
-                        if slot.locked_row.name != read.name:
+                        if _price_row_identity(slot.locked_row) != _price_row_identity(read):
                             changed_positions += 1
                         break
 
@@ -408,10 +429,11 @@ class ScanEngine:
             slot.unseen = 0
             slot.latest = read
 
-            if slot.pending_name == read.name:
+            read_identity = _price_row_identity(read)
+            if slot.pending_identity == read_identity:
                 slot.pending_count += 1
             else:
-                slot.pending_name = read.name
+                slot.pending_identity = read_identity
                 slot.pending_count = 1
 
             # Exact recognized names are shown immediately. Fuzzy/suffix matches
@@ -423,8 +445,12 @@ class ScanEngine:
                 else CONFIRM_READS_FOR_FUZZY
             )
             if slot.pending_count >= needed:
-                if not slot.locked or (slot.locked_row and slot.locked_row.name != read.name):
-                    self._log(f"locked y={slot.y} '{read.name}'")
+                if not slot.locked or (
+                    slot.locked_row
+                    and _price_row_identity(slot.locked_row) != read_identity
+                ):
+                    level_suffix = f" gem_level={read.gem_level}" if read.gem_level is not None else ""
+                    self._log(f"locked y={slot.y} '{read.name}'{level_suffix}")
                 slot.locked = True
                 slot.locked_row = read
 

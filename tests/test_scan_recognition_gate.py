@@ -7,7 +7,7 @@ from pathlib import Path
 from ocr_scanner import OcrRow
 from price_repository import PriceEntry
 from ru_translator import RuTranslator
-from scan_engine import PriceRow, ScanEngine
+from scan_engine import PriceRow, ScanEngine, _resolve_price
 
 
 class FakePriceRepository:
@@ -21,7 +21,11 @@ class ScanRecognitionGateTests(unittest.TestCase):
         self.database_path = Path(self.temp_dir.name) / "database.json"
         self.database_path.write_text(
             '[{"en":"Orb of Annulment","ru":"Сфера отмены"},'
-            '{"en":"New Rune","ru":"Новая руна"}]',
+            '{"en":"New Rune","ru":"Новая руна"},'
+            '{"en":"Unique Quarterstaff","ru":"Уникальный боевой посох"},'
+            '{"en":"Wardbound Minions","ru":"Барьерные приспешники"},'
+            '{"en":"Explosive Transmutation","ru":"Взрывное преображение"},'
+            '{"en":"Repulsion","ru":"Отталкивание"}]',
             encoding="utf-8",
         )
         self.translator = RuTranslator(str(self.database_path), language="en")
@@ -54,6 +58,105 @@ class ScanRecognitionGateTests(unittest.TestCase):
         self.assertFalse(rows[0].has_price)
         self.assertEqual(rows[0].name, "new rune")
 
+    def test_unlevelled_skill_remains_unlevelled_through_the_full_scan_pipeline(self):
+        rows = self.engine._build_price_rows(
+            [OcrRow("Отталкивание", "отталкивание", 80, 90.0)],
+            self.translator,
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].name, "repulsion")
+        self.assertIsNone(rows[0].gem_level)
+
+    def test_level_20_skill_gem_prefix_survives_the_full_scan_pipeline(self):
+        rows = self.engine._build_price_rows(
+            [
+                OcrRow(
+                    "Уровень умения 20: Отталкивание",
+                    "уровень умения 20 отталкивание",
+                    80,
+                    90.0,
+                )
+            ],
+            self.translator,
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertTrue(rows[0].recognized)
+        self.assertTrue(rows[0].recognition_exact)
+        self.assertFalse(rows[0].has_price)
+        self.assertEqual(rows[0].name, "repulsion")
+        self.assertEqual(rows[0].gem_level, 20)
+
+    def test_truncated_russian_level_prefix_survives_the_full_scan_pipeline(self):
+        rows = self.engine._build_price_rows(
+            [
+                OcrRow(
+                    "ювень умения 20: Барьерные приспешники",
+                    "ювень умения 20 барьерные приспешники",
+                    80,
+                    90.0,
+                ),
+                OcrRow(
+                    "ювень умения 20: Взрывное преображение",
+                    "ювень умения 20 взрывное преображение",
+                    160,
+                    90.0,
+                ),
+            ],
+            self.translator,
+        )
+        self.assertEqual(len(rows), 2)
+        resolved = {row.name: row for row in rows}
+        for name in ("wardbound minions", "explosive transmutation"):
+            with self.subTest(name=name):
+                row = resolved[name]
+                self.assertTrue(row.recognized)
+                self.assertTrue(row.recognition_exact)
+                self.assertFalse(row.has_price)
+                self.assertEqual(row.gem_level, 20)
+
+    def test_level_20_price_lookup_never_falls_back_to_unlevelled_or_level_19(self):
+        prices = {
+            "repulsion": PriceEntry(1.0, 10.0),
+            "repulsion level 19": PriceEntry(2.0, 20.0),
+            "repulsion level 20": PriceEntry(3.0, 30.0),
+        }
+        entry, exact = _resolve_price("repulsion", prices, gem_level=20)
+        self.assertEqual(entry, PriceEntry(3.0, 30.0))
+        self.assertTrue(exact)
+
+        missing_entry, missing_exact = _resolve_price(
+            "repulsion", {"repulsion": prices["repulsion"]}, gem_level=20
+        )
+        self.assertIsNone(missing_entry)
+        self.assertFalse(missing_exact)
+
+    def test_same_gem_at_different_levels_are_distinct_row_identities(self):
+        slots = {}
+        unlevelled = PriceRow(
+            center_y=80,
+            ocr_text="Отталкивание",
+            name="repulsion",
+            multiplier=1,
+            has_price=False,
+            gem_level=None,
+        )
+        level_20 = PriceRow(
+            center_y=80,
+            ocr_text="Уровень умения 20: Отталкивание",
+            name="repulsion",
+            multiplier=1,
+            has_price=False,
+            gem_level=20,
+        )
+
+        self.engine._merge_rows(slots, [unlevelled])
+        self.assertIsNone(self.engine._collect_display_rows(slots)[0].gem_level)
+        self.engine._merge_rows(slots, [level_20])
+        displayed = self.engine._collect_display_rows(slots)
+        self.assertEqual(len(displayed), 1)
+        self.assertEqual(displayed[0].name, "repulsion")
+        self.assertEqual(displayed[0].gem_level, 20)
+
     def test_fuzzy_candidate_is_not_displayed_until_second_matching_scan(self):
         slot_rows = {}
         candidate = PriceRow(
@@ -72,6 +175,24 @@ class ScanRecognitionGateTests(unittest.TestCase):
         self.assertEqual(self.engine._collect_display_rows(slot_rows), [])
 
         self.engine._merge_rows(slot_rows, [candidate])
+        self.assertEqual(len(self.engine._collect_display_rows(slot_rows)), 1)
+
+    def test_script_fallback_fuzzy_candidate_still_requires_two_matching_scans(self):
+        russian_translator = RuTranslator(str(self.database_path), language="ru")
+        rows = self.engine._build_price_rows(
+            [OcrRow("Un±que Quarterstafft", "un±que quarterstafft", 80, 90.0)],
+            russian_translator,
+        )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].name, "unique quarterstaff")
+        self.assertFalse(rows[0].recognition_exact)
+        self.assertFalse(rows[0].has_price)
+
+        slot_rows = {}
+        self.engine._merge_rows(slot_rows, rows)
+        self.assertEqual(self.engine._collect_display_rows(slot_rows), [])
+
+        self.engine._merge_rows(slot_rows, rows)
         self.assertEqual(len(self.engine._collect_display_rows(slot_rows)), 1)
 
     def test_empty_recognition_pass_evicts_stale_rows(self):
