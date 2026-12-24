@@ -5,14 +5,13 @@ on:
     branches: [main]
   workflow_dispatch:
   create:
-    branches:
-      - 'v*'
 
 permissions:
   contents: read
 
 jobs:
   build:
+    if: github.event_name != 'create' || (github.ref_type == 'branch' && startsWith(github.ref_name, 'v'))
     runs-on: windows-latest
 
     steps:
@@ -67,7 +66,7 @@ jobs:
           retention-days: 14
 
       - name: Prepare portable release ZIP
-        if: startsWith(github.ref, 'refs/heads/v')
+        if: github.event_name == 'create' && github.ref_type == 'branch' && startsWith(github.ref_name, 'v')
         shell: powershell
         run: |
           $version = $env:GITHUB_REF_NAME
@@ -98,7 +97,7 @@ jobs:
           Get-Item $archive | Select-Object FullName, Length
 
       - name: Upload portable release archive artifact
-        if: startsWith(github.ref, 'refs/heads/v')
+        if: github.event_name == 'create' && github.ref_type == 'branch' && startsWith(github.ref_name, 'v')
         uses: actions/upload-artifact@v4
         with:
           name: RuneshapeChecker-Release-ZIP
@@ -107,7 +106,7 @@ jobs:
           retention-days: 14
 
   publish-release:
-    if: startsWith(github.ref, 'refs/heads/v')
+    if: github.event_name == 'create' && github.ref_type == 'branch' && startsWith(github.ref_name, 'v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -121,7 +120,7 @@ jobs:
           path: release-assets
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           target_commitish: ${{ github.sha }}
