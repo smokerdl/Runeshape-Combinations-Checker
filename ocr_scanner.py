@@ -56,6 +56,7 @@ UPSCALE_FACTOR = 3
 MIN_NAME_LENGTH  = 4
 MIN_WORD_LENGTH  = 4
 PANEL_HEADER_MARKERS = ("рунотворческие", "runeshape combinations")
+IGNORED_UI_TEXT_MARKERS = ("search here",)
 
 # Фиктивный confidence — WinRT не возвращает уверенность, используем 90
 WINRT_CONFIDENCE = 90.0
@@ -94,6 +95,11 @@ def normalize_text(text: str) -> str:
     s = re.sub(r"[^\w\s]", " ", s, flags=re.UNICODE)
     s = re.sub(r"\s+", " ", s)
     return s.strip()
+
+
+def _is_ignored_ui_text(normalized_text: str) -> bool:
+    """Reject known controls/placeholders that can appear inside the calibrated panel."""
+    return any(marker in normalized_text for marker in IGNORED_UI_TEXT_MARKERS)
 
 
 def _has_long_word(text: str, min_len: int) -> bool:
@@ -238,7 +244,9 @@ class OcrScanner:
                 reject = "empty"
             else:
                 normalized = normalize_text(raw_text)
-                if len(normalized) < MIN_NAME_LENGTH:
+                if _is_ignored_ui_text(normalized):
+                    reject = "ui_noise"
+                elif len(normalized) < MIN_NAME_LENGTH:
                     reject = "short"
                 elif not _has_long_word(normalized, MIN_WORD_LENGTH):
                     reject = "noword"

@@ -49,7 +49,7 @@ class RuneshapeDatabaseTests(unittest.TestCase):
         self.assertEqual(rows[0].slug, "Orb_of_Annulment")
         self.assertIsNone(rows[1].slug)
 
-    def test_merge_preserves_old_entries_and_adds_new_unique_names(self):
+    def test_merge_gives_source_priority_and_preserves_unmatched_legacy_entries(self):
         existing = [
             {"en": "Aldur's Legacy", "ru": "Наследие Альдура"},
             {"en": "Legacy Reward", "ru": "Старый перевод"},
@@ -60,11 +60,42 @@ class RuneshapeDatabaseTests(unittest.TestCase):
         ]
         merged, added = merge_database(existing, source)
         self.assertEqual(added, 1)
-        self.assertEqual(merged[:2], existing)
+        self.assertEqual(
+            merged[0],
+            {"en": "Aldur's Legacy", "ru": "Изменённый перевод"},
+        )
         self.assertIn({"en": "Legacy Reward", "ru": "Старый перевод"}, merged)
-        self.assertIn({"en": "Aldur's Legacy", "ru": "Наследие Альдура"}, merged)
-        self.assertNotIn({"en": "Aldur's Legacy", "ru": "Изменённый перевод"}, merged)
         self.assertIn({"en": "New Rune", "ru": "Новая руна"}, merged)
+
+    def test_merge_replaces_obsolete_name_by_same_russian_localization_and_deduplicates(self):
+        existing = [
+            {"en": "Greater Rune of Stone", "ru": "Большая руна камня"},
+            {"en": "Greater Stone Rune", "ru": "Большая руна камня"},
+            {"en": "Legacy Unique Reward", "ru": "Старая уникальная награда"},
+        ]
+        source = [
+            {"en": "Greater Stone Rune", "ru": "Большая руна камня"},
+        ]
+
+        merged, added = merge_database(existing, source)
+
+        self.assertEqual(added, 0)
+        self.assertEqual(
+            merged,
+            [
+                {"en": "Greater Stone Rune", "ru": "Большая руна камня"},
+                {"en": "Legacy Unique Reward", "ru": "Старая уникальная награда"},
+            ],
+        )
+
+    def test_merge_refuses_ambiguous_source_russian_localizations(self):
+        existing = []
+        source = [
+            {"en": "Greater Stone Rune", "ru": "Большая руна камня"},
+            {"en": "Greater Body Rune", "ru": "Большая руна камня"},
+        ]
+        with self.assertRaises(ValueError):
+            merge_database(existing, source)
 
     def test_missing_records_compares_by_canonical_english_name(self):
         existing = [{"en": "Orb of Annulment", "ru": "Сфера отмены"}]
@@ -89,6 +120,7 @@ class RuneshapeDatabaseTests(unittest.TestCase):
                     [
                         {"en": "Old Rune", "ru": "Старая руна"},
                         {"en": "Existing Rune", "ru": "Существующая руна"},
+                        {"en": "Legacy Only", "ru": "Старая уникальная"},
                     ],
                     ensure_ascii=False,
                 ),
@@ -96,7 +128,7 @@ class RuneshapeDatabaseTests(unittest.TestCase):
             )
             source_records = [
                 {"en": "Existing Rune", "ru": "Существующая руна"},
-                {"en": "New Rune", "ru": "Новая руна"},
+                {"en": "New Rune", "ru": "Старая руна"},
             ]
             source = {
                 "records": source_records,
@@ -108,7 +140,10 @@ class RuneshapeDatabaseTests(unittest.TestCase):
 
             self.assertEqual(result["missing_count"], 1)
             self.assertEqual(result["legacy_only_count"], 1)
-            self.assertFalse(result["source_has_more"])
+            self.assertTrue(result["source_has_more"])
+            self.assertTrue(result["update_available"])
+            self.assertEqual(result["replaced_count"], 1)
+            self.assertEqual(result["added_count"], 0)
             self.assertEqual(result["missing"], [source_records[1]])
 
     def test_startup_check_offers_update_only_when_source_unique_count_is_greater(self):
@@ -146,11 +181,42 @@ class RuneshapeDatabaseTests(unittest.TestCase):
                 ],
             )
             self.assertEqual(result["added_count"], 1)
+            self.assertEqual(result["replaced_count"], 1)
+            self.assertTrue(result["changed"])
             self.assertTrue(path.with_suffix(".json.bak").exists())
             saved = json.loads(path.read_text(encoding="utf-8"))
-            self.assertEqual(saved[0], {"en": "Old Rune", "ru": "Старая руна"})
+            self.assertEqual(saved[0], {"en": "Old Rune", "ru": "Не менять"})
             self.assertIn({"en": "New Rune", "ru": "Новая руна"}, saved)
             self.assertTrue(all(set(item) == {"en", "ru"} for item in saved))
+
+    def test_update_database_replaces_old_name_even_when_source_has_fewer_records(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "Runeshape_Combinations.json"
+            original = [
+                {"en": "Greater Rune of Stone", "ru": "Большая руна камня"},
+                {"en": "Greater Stone Rune", "ru": "Большая руна камня"},
+                {"en": "Legacy Unique Reward", "ru": "Старая уникальная награда"},
+            ]
+            path.write_text(json.dumps(original, ensure_ascii=False), encoding="utf-8")
+
+            result = update_database(
+                path,
+                [{"en": "Greater Stone Rune", "ru": "Большая руна камня"}],
+            )
+
+            self.assertEqual(result["added_count"], 0)
+            self.assertEqual(result["replaced_count"], 1)
+            self.assertEqual(result["removed_count"], 1)
+            self.assertTrue(result["changed"])
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                saved,
+                [
+                    {"en": "Greater Stone Rune", "ru": "Большая руна камня"},
+                    {"en": "Legacy Unique Reward", "ru": "Старая уникальная награда"},
+                ],
+            )
+            self.assertTrue(path.with_suffix(".json.bak").exists())
 
 
 if __name__ == "__main__":

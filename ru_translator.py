@@ -30,12 +30,16 @@ _LEVEL_PREFIX_RE = re.compile(
 )
 _PAREN_SUFFIX_RE = re.compile(r"\(([^()]*)\)\s*$")
 _X_QUANTITY_SUFFIX_RE = re.compile(r"\s+[x×]\s*([^\s]+)\s*$", re.IGNORECASE)
+_LEADING_X_QUANTITY_RE = re.compile(
+    r"^\s*([0-9IiLlOoЗз]{1,3})\s*[x×]\s*(.+?)\s*$",
+    re.IGNORECASE,
+)
 
 _OCR_DIGIT_TRANSLATION = str.maketrans(
     {
         "О": "0", "о": "0", "O": "0", "o": "0",
         "З": "3", "з": "3",
-        "I": "1", "l": "1", "І": "1", "і": "1",
+        "I": "1", "i": "1", "l": "1", "І": "1", "і": "1",
     }
 )
 
@@ -246,7 +250,50 @@ def _repair_common_ocr_glyphs(text: str) -> str:
         value,
         flags=re.IGNORECASE,
     )
+    # English UI occasionally splits the distinctive word "Thaumaturgic".
+    value = re.sub(
+        r"\bthaumatur\s+ic\b",
+        "thaumaturgic",
+        value,
+        flags=re.IGNORECASE,
+    )
+    # WinRT can omit the apostrophe in "The Greatwolf's Rune".
+    value = re.sub(
+        r"\bthe\s+greatwolfs\s+rune\b",
+        "the greatwolf's rune",
+        value,
+        flags=re.IGNORECASE,
+    )
     return value
+
+
+def _split_leading_known_quantity(
+    text: str,
+    dictionaries: dict[str, dict[str, str]],
+) -> tuple[str, int | None]:
+    """Strip a leading OCR'd stack count only when the remaining name is known.
+
+    Runeshape rows display counts as "3x Item". Windows OCR often reads "1x"
+    as "lx" or "i x", and "10x" as "IOX". Requiring an exact dictionary key
+    after the count prevents this from consuming the intentional reward name
+    "5x Random Currency".
+    """
+    match = _LEADING_X_QUANTITY_RE.match(text.strip())
+    if match is None:
+        return text, None
+
+    quantity = _quantity_from_text(match.group(1))
+    if quantity is None:
+        return text, None
+
+    candidate = _repair_common_ocr_glyphs(match.group(2).strip())
+    candidate_key = normalize(candidate)
+    if not candidate_key or not any(
+        candidate_key in dictionary for dictionary in dictionaries.values()
+    ):
+        return text, None
+
+    return match.group(2).strip(), quantity
 
 
 def _dominant_script_locale(text: str) -> str | None:
@@ -346,9 +393,14 @@ class RuTranslator:
     def try_translate_detailed(self, raw_ocr_text: str) -> tuple[TranslationMatch | None, int]:
         """Return a dictionary match and quantity; unknown OCR text is rejected."""
         no_category = strip_category_prefix(raw_ocr_text)
-        structured_uncut = _match_uncut_level_gem(no_category)
+        lookup_text, leading_multiplier = _split_leading_known_quantity(
+            no_category,
+            self._dicts,
+        )
+        structured_uncut = _match_uncut_level_gem(lookup_text)
         if structured_uncut is not None:
-            en_name, gem_level, multiplier = structured_uncut
+            en_name, gem_level, suffix_multiplier = structured_uncut
+            multiplier = leading_multiplier or suffix_multiplier
             self._log(
                 f"[Translator] STRUCTURED RU '{raw_ocr_text.strip()}' "
                 f"-> '{en_name}' gem_level={gem_level} x{multiplier}"
@@ -360,8 +412,9 @@ class RuTranslator:
                 multiplier,
             )
 
-        gem_text, gem_level = _split_skill_level_prefix(no_category)
-        name_text, multiplier = split_quantity_suffix(gem_text)
+        gem_text, gem_level = _split_skill_level_prefix(lookup_text)
+        name_text, suffix_multiplier = split_quantity_suffix(gem_text)
+        multiplier = leading_multiplier or suffix_multiplier
         repaired_name = _repair_common_ocr_glyphs(name_text)
         key = normalize(repaired_name)
         if not key:

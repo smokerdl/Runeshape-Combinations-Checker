@@ -852,21 +852,15 @@ class MainWindow(QWidget):
         database_count = result["database_count"]
         source_rows = result["source_rows"]
         source_unique = result["source_unique_count"]
-        missing_count = result["missing_count"]
-
-        if result["source_has_more"] and missing_count:
+        if result["update_available"]:
             self.database_status_label.setText(
                 f"База: {database_count} записей · PoE2DB: {source_rows} строк / "
-                f"{source_unique} уникальных · новых: {missing_count}"
+                f"{source_unique} уникальных · новых: {result['added_count']} · "
+                f"названий обновлено: {result['replaced_count']}"
             )
             if not self._database_prompt_shown:
                 self._database_prompt_shown = True
                 self._offer_database_update(result)
-        elif missing_count:
-            self.database_status_label.setText(
-                f"Локальная база: {database_count} · PoE2DB: {source_unique} уникальных. "
-                "Источник не больше базы — обновление не предлагается."
-            )
         else:
             self.database_status_label.setText(
                 f"База комбинаций актуальна: {database_count} записей "
@@ -886,13 +880,16 @@ class MainWindow(QWidget):
             f"PoE2DB содержит {result['source_rows']} строк "
             f"({result['source_unique_count']} уникальных наград).\n"
             f"В локальной базе: {result['database_count']}.\n"
-            f"Не хватает записей: {result['missing_count']}.\n\n"
-            "Добавить новые записи сейчас?"
+            f"Новых записей: {result['added_count']}.\n"
+            f"Устаревших названий для замены: {result['replaced_count']}.\n"
+            f"Дубликатов будет удалено: {result['removed_count']}.\n\n"
+            "Обновить базу по текущим названиям PoE2DB?"
         )
         message.setInformativeText(
-            f"{result['legacy_only_count']} существующих записей сейчас не показаны "
-            "на PoE2DB — они останутся в базе. Старые названия и переводы не "
-            "перезаписываются. Перед обновлением будет создан файл .json.bak."
+            f"{result['legacy_only_count']} уникальных старых записей не имеют "
+            "соответствия в текущем источнике и останутся в базе. Если русская "
+            "локализация совпадает, актуальное английское название PoE2DB заменит "
+            "устаревшее. Перед обновлением будет создан файл .json.bak."
         )
         update_button = message.addButton("Обновить базу", QMessageBox.AcceptRole)
         message.addButton("Позже", QMessageBox.RejectRole)
@@ -909,10 +906,13 @@ class MainWindow(QWidget):
         try:
             update = update_database(DATABASE_PATH, result["source_records"])
             self.database_status_label.setText(
-                f"База обновлена: +{update['added_count']} · всего {update['new_count']}"
+                f"База обновлена: +{update['added_count']} · "
+                f"названий обновлено: {update['replaced_count']} · "
+                f"дублей удалено: {update['removed_count']} · всего {update['new_count']}"
             )
             print(
                 f"[database] updated: added={update['added_count']} "
+                f"replaced={update['replaced_count']} removed={update['removed_count']} "
                 f"total={update['new_count']} backup={update['backup_path']}"
             )
             if was_running and self._start_engine():

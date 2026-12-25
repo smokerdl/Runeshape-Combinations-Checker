@@ -353,22 +353,79 @@ def find_missing_records(
     ]
 
 
+def _merge_database_details(
+    existing: list[dict[str, str]],
+    source_records: list[dict[str, str]],
+) -> tuple[list[dict[str, str]], int, int, int]:
+    """Merge using current PoE2DB labels as canonical, retaining unmatched legacy records."""
+    source_by_en: dict[str, dict[str, str]] = {}
+    source_by_ru: dict[str, dict[str, str]] = {}
+    for item in source_records:
+        en_key = normalize_name(item["en"])
+        ru_key = normalize_name(item["ru"])
+        previous_en = source_by_en.get(en_key)
+        if previous_en is not None and normalize_name(previous_en["ru"]) != ru_key:
+            raise ValueError(f"Ambiguous source localization for {item['en']!r}.")
+        previous_ru = source_by_ru.get(ru_key)
+        if previous_ru is not None and normalize_name(previous_ru["en"]) != en_key:
+            raise ValueError(f"Ambiguous source English name for {item['ru']!r}.")
+        source_by_en.setdefault(en_key, item)
+        source_by_ru.setdefault(ru_key, item)
+
+    existing_by_en: dict[str, dict[str, str]] = {}
+    existing_by_ru: dict[str, dict[str, str]] = {}
+    for item in existing:
+        existing_by_en.setdefault(normalize_name(item["en"]), item)
+        existing_by_ru.setdefault(normalize_name(item["ru"]), item)
+
+    added_count = sum(
+        1
+        for item in source_records
+        if normalize_name(item["en"]) not in existing_by_en
+        and normalize_name(item["ru"]) not in existing_by_ru
+    )
+    replaced_keys: set[str] = set()
+    merged: list[dict[str, str]] = []
+    emitted_en: set[str] = set()
+
+    for old_item in existing:
+        en_key = normalize_name(old_item["en"])
+        ru_key = normalize_name(old_item["ru"])
+        current_item = source_by_en.get(en_key) or source_by_ru.get(ru_key)
+        item = current_item or old_item
+        item_key = normalize_name(item["en"])
+
+        if current_item is not None and old_item != current_item:
+            replaced_keys.add(item_key)
+
+        # Multiple historical English labels can point to the same current
+        # Russian label. Keep the current source row once, not as duplicate
+        # dictionary keys whose first entry would win during translation.
+        if item_key in emitted_en:
+            continue
+        merged.append({"en": item["en"], "ru": item["ru"]})
+        emitted_en.add(item_key)
+
+    for item in source_records:
+        key = normalize_name(item["en"])
+        if key not in emitted_en:
+            merged.append({"en": item["en"], "ru": item["ru"]})
+            emitted_en.add(key)
+
+    removed_count = max(0, len(existing) + added_count - len(merged))
+    return merged, added_count, len(replaced_keys), removed_count
+
+
 def merge_database(
     existing: list[dict[str, str]],
     source_records: list[dict[str, str]],
 ) -> tuple[list[dict[str, str]], int]:
-    """Append new source rewards while preserving every existing translation."""
-    merged = list(existing)
-    known_en = {normalize_name(item["en"]) for item in existing}
-    for item in source_records:
-        key = normalize_name(item["en"])
-        if key not in known_en:
-            merged.append({"en": item["en"], "ru": item["ru"]})
-            known_en.add(key)
-    # Keep the legacy database exactly in its original order and append new
-    # records in the order in which PoE2DB publishes them. This also gives
-    # established RU translations priority if the source contains a collision.
-    return merged, len(merged) - len(existing)
+    """Return the merged records and the number of genuinely new rewards."""
+    merged, added_count, _replaced_count, _removed_count = _merge_database_details(
+        existing,
+        source_records,
+    )
+    return merged, added_count
 
 
 def write_database_atomic(path: str | Path, records: list[dict[str, str]]) -> None:
@@ -398,34 +455,55 @@ def write_database_atomic(path: str | Path, records: list[dict[str, str]]) -> No
 def check_database(path: str | Path) -> dict:
     existing = load_database(path)
     source = fetch_source_pages()
-    missing = find_missing_records(existing, source["records"])
-    source_names = {normalize_name(item["en"]) for item in source["records"]}
-    existing_names = {normalize_name(item["en"]) for item in existing}
-    legacy_only_count = len(existing_names - source_names)
-    source_has_more = source["unique_records"] > len(existing)
+    source_records = source["records"]
+    missing = find_missing_records(existing, source_records)
+    merged, added_count, replaced_count, removed_count = _merge_database_details(
+        existing,
+        source_records,
+    )
+    source_names = {normalize_name(item["en"]) for item in source_records}
+    source_russian_names = {normalize_name(item["ru"]) for item in source_records}
+    legacy_only_names = {
+        normalize_name(item["en"])
+        for item in existing
+        if normalize_name(item["en"]) not in source_names
+        and normalize_name(item["ru"]) not in source_russian_names
+    }
+    update_available = merged != existing
     return {
         "database_count": len(existing),
         "source_rows": source["source_rows"],
         "source_unique_count": source["unique_records"],
-        "source_has_more": source_has_more,
+        "source_has_more": update_available,
+        "update_available": update_available,
         "missing": missing,
         "missing_count": len(missing),
-        "legacy_only_count": legacy_only_count,
-        "source_records": source["records"],
+        "added_count": added_count,
+        "replaced_count": replaced_count,
+        "removed_count": removed_count,
+        "legacy_only_count": len(legacy_only_names),
+        "source_records": source_records,
     }
 
 
 def update_database(path: str | Path, source_records: list[dict[str, str]]) -> dict:
     existing = load_database(path)
-    merged, added = merge_database(existing, source_records)
-    if added:
+    merged, added_count, replaced_count, removed_count = _merge_database_details(
+        existing,
+        source_records,
+    )
+    changed = merged != existing
+    if changed:
         write_database_atomic(path, merged)
     return {
         "previous_count": len(existing),
         "new_count": len(merged),
-        "added_count": added,
+        "added_count": added_count,
+        "replaced_count": replaced_count,
+        "removed_count": removed_count,
+        "changed": changed,
         "backup_path": (
             str(Path(path).with_suffix(Path(path).suffix + ".bak"))
-            if added else None
+            if changed else None
         ),
     }

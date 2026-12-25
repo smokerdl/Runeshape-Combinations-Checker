@@ -136,7 +136,7 @@
         "ru": "Студёный расплав"
     },
     {
-        "en": "Cleansing Flame",
+        "en": "Scouring Flame",
         "ru": "Очищающее пламя"
     },
     {
@@ -172,7 +172,7 @@
         "ru": "Вихревой сплав"
     },
     {
-        "en": "Defensive Alloy",
+        "en": "Protective Alloy",
         "ru": "Защитный сплав"
     },
     {
@@ -224,7 +224,7 @@
         "ru": "Руна плетения Фенумы"
     },
     {
-        "en": "Fist of Kalguur",
+        "en": "Fist Of Kalguur",
         "ru": "Кулак Калгуура"
     },
     {
@@ -272,63 +272,63 @@
         "ru": "Большая сфера царей"
     },
     {
-        "en": "Greater Rune of Body",
+        "en": "Greater Body Rune",
         "ru": "Большая руна тела"
     },
     {
-        "en": "Greater Rune of Charging",
+        "en": "Greater Charging Rune",
         "ru": "Большая руна заряда"
     },
     {
-        "en": "Greater Rune of Craft",
+        "en": "Greater Adept Rune",
         "ru": "Большая руна искусности"
     },
     {
-        "en": "Greater Rune of Inspiration",
+        "en": "Greater Inspiration Rune",
         "ru": "Большая руна вдохновения"
     },
     {
-        "en": "Greater Rune of Iron",
+        "en": "Greater Iron Rune",
         "ru": "Большая руна железа"
     },
     {
-        "en": "Greater Rune of Mind",
+        "en": "Greater Mind Rune",
         "ru": "Большая руна разума"
     },
     {
-        "en": "Greater Rune of Power",
+        "en": "Greater Robust Rune",
         "ru": "Большая руна мощи"
     },
     {
-        "en": "Greater Rune of Rebirth",
+        "en": "Greater Rebirth Rune",
         "ru": "Большая руна перерождения"
     },
     {
-        "en": "Greater Rune of Resolve",
+        "en": "Greater Resolve Rune",
         "ru": "Большая руна решительности"
     },
     {
-        "en": "Greater Rune of Stone",
+        "en": "Greater Stone Rune",
         "ru": "Большая руна камня"
     },
     {
-        "en": "Greater Rune of Storms",
+        "en": "Greater Storm Rune",
         "ru": "Большая руна шторма"
     },
     {
-        "en": "Greater Rune of Vision",
+        "en": "Greater Vision Rune",
         "ru": "Большая руна видения"
     },
     {
-        "en": "Greater Rune of Ward",
+        "en": "Greater Ward Rune",
         "ru": "Большая руна барьера"
     },
     {
-        "en": "Greater Rune of the Desert",
+        "en": "Greater Desert Rune",
         "ru": "Большая руна пустыни"
     },
     {
-        "en": "Greater Rune of the Glacier",
+        "en": "Greater Glacial Rune",
         "ru": "Большая руна ледника"
     },
     {
@@ -517,7 +517,7 @@
     },
     {
         "en": "Perfect Flux",
-        "ru": "Сфера Узазы"
+        "ru": "Совершенный расплав"
     },
     {
         "en": "Perfect Jeweller's Orb",
@@ -588,7 +588,7 @@
         "ru": "Руна акробатики"
     },
     {
-        "en": "Rune of Charging",
+        "en": "Charging Rune",
         "ru": "Руна заряда"
     },
     {
@@ -928,7 +928,7 @@
         "ru": "Веризиевые проявления"
     },
     {
-        "en": "Verisium Ore",
+        "en": "Verisium Pile",
         "ru": "Груда веризия"
     },
     {
@@ -980,7 +980,7 @@
         "ru": "Барьерная руна телохранителей"
     },
     {
-        "en": "Warding Rune of Cleaving",
+        "en": "Warding Rune of Disintegration",
         "ru": "Барьерная руна расщепления"
     },
     {
@@ -988,7 +988,7 @@
         "ru": "Барьерная руна храбрости"
     },
     {
-        "en": "Warding Rune of Despair",
+        "en": "Warding Rune of Desperation",
         "ru": "Барьерная руна отчаяния"
     },
     {
@@ -996,7 +996,7 @@
         "ru": "Барьерная руна равноденствия"
     },
     {
-        "en": "Warding Rune of Fortification",
+        "en": "Warding Rune of Reinforcement",
         "ru": "Барьерная руна укрепления"
     },
     {
@@ -1009,7 +1009,7 @@
     },
     {
         "en": "Warding Rune of Hollowing",
-        "ru": "Барьерная руна опустошения"
+        "ru": "Барьерная руна опустевания"
     },
     {
         "en": "Warding Rune of Nourishment",
@@ -1148,95 +1148,7 @@
         "ru": "Уникальный меч"
     },
     {
-        "en": "Warding Rune of Desperation",
-        "ru": "Барьерная руна отчаяния"
-    },
-    {
-        "en": "Warding Rune of Disintegration",
-        "ru": "Барьерная руна расщепления"
-    },
-    {
-        "en": "Warding Rune of Reinforcement",
-        "ru": "Барьерная руна укрепления"
-    },
-    {
-        "en": "Verisium Pile",
-        "ru": "Груда веризия"
-    },
-    {
-        "en": "Scouring Flame",
-        "ru": "Очищающее пламя"
-    },
-    {
         "en": "Expansive Alloy",
         "ru": "Экспансивный сплав"
-    },
-    {
-        "en": "Protective Alloy",
-        "ru": "Защитный сплав"
-    },
-    {
-        "en": "Greater Charging Rune",
-        "ru": "Большая руна заряда"
-    },
-    {
-        "en": "Greater Ward Rune",
-        "ru": "Большая руна барьера"
-    },
-    {
-        "en": "Greater Stone Rune",
-        "ru": "Большая руна камня"
-    },
-    {
-        "en": "Greater Robust Rune",
-        "ru": "Большая руна мощи"
-    },
-    {
-        "en": "Greater Inspiration Rune",
-        "ru": "Большая руна вдохновения"
-    },
-    {
-        "en": "Greater Mind Rune",
-        "ru": "Большая руна разума"
-    },
-    {
-        "en": "Greater Storm Rune",
-        "ru": "Большая руна шторма"
-    },
-    {
-        "en": "Greater Rebirth Rune",
-        "ru": "Большая руна перерождения"
-    },
-    {
-        "en": "Greater Body Rune",
-        "ru": "Большая руна тела"
-    },
-    {
-        "en": "Greater Resolve Rune",
-        "ru": "Большая руна решительности"
-    },
-    {
-        "en": "Greater Desert Rune",
-        "ru": "Большая руна пустыни"
-    },
-    {
-        "en": "Greater Iron Rune",
-        "ru": "Большая руна железа"
-    },
-    {
-        "en": "Greater Adept Rune",
-        "ru": "Большая руна искусности"
-    },
-    {
-        "en": "Greater Glacial Rune",
-        "ru": "Большая руна ледника"
-    },
-    {
-        "en": "Greater Vision Rune",
-        "ru": "Большая руна видения"
-    },
-    {
-        "en": "Charging Rune",
-        "ru": "Руна заряда"
     }
 ]

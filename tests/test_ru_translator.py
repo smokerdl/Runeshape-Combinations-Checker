@@ -297,6 +297,65 @@ class BilingualTranslatorTests(unittest.TestCase):
         self.assertTrue(match.exact)
         self.assertEqual(multiplier, 1)
 
+    def test_english_leading_ocr_quantities_resolve_known_rewards(self):
+        database_path = Path(__file__).resolve().parents[1] / "Runeshape_Combinations.json"
+        translator = RuTranslator(str(database_path), language="en")
+        cases = (
+            ("3x Perfect Regal Orb", "perfect regal orb", 3),
+            ("IOX Chaos Orb", "chaos orb", 10),
+            ("i3x Greater Exalted Orb", "greater exalted orb", 13),
+            ("lx Rune of Liberation", "rune of liberation", 1),
+        )
+
+        for raw, expected_name, expected_quantity in cases:
+            with self.subTest(raw=raw):
+                match, multiplier = translator.try_translate_detailed(raw)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.en_name, expected_name)
+                self.assertTrue(match.exact)
+                self.assertEqual(multiplier, expected_quantity)
+
+    def test_leading_quantity_preserves_uncut_gem_level(self):
+        database_path = Path(__file__).resolve().parents[1] / "Runeshape_Combinations.json"
+        translator = RuTranslator(str(database_path), language="en")
+
+        match, multiplier = translator.try_translate_detailed(
+            "lx Uncut Skill Gem (Level 20)"
+        )
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "uncut skill gem")
+        self.assertEqual(match.gem_level, 20)
+        self.assertTrue(match.exact)
+        self.assertEqual(multiplier, 1)
+
+    def test_repairs_split_english_thaumaturgic_flux_ocr(self):
+        database_path = Path(__file__).resolve().parents[1] / "Runeshape_Combinations.json"
+        translator = RuTranslator(str(database_path), language="en")
+
+        match, multiplier = translator.try_translate_detailed(
+            "lx Thaumatur ic Flux Level 11"
+        )
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "thaumaturgic flux")
+        self.assertEqual(match.gem_level, 11)
+        self.assertTrue(match.exact)
+        self.assertEqual(multiplier, 1)
+
+    def test_repairs_missing_apostrophe_in_greatwolf_rune_ocr(self):
+        database_path = Path(__file__).resolve().parents[1] / "Runeshape_Combinations.json"
+        translator = RuTranslator(str(database_path), language="en")
+
+        match, multiplier = translator.try_translate_detailed(
+            "lx The Greatwolfs Rune of Claws"
+        )
+
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "the greatwolf s rune of claws")
+        self.assertTrue(match.exact)
+        self.assertEqual(multiplier, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

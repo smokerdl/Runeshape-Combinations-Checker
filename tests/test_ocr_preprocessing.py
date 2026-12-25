@@ -5,7 +5,13 @@ from types import SimpleNamespace
 
 from PIL import Image
 
-from ocr_scanner import UPSCALE_FACTOR, OcrScanner, preprocess_for_ocr
+from ocr_scanner import (
+    UPSCALE_FACTOR,
+    OcrScanner,
+    _is_ignored_ui_text,
+    normalize_text,
+    preprocess_for_ocr,
+)
 
 
 class OcrPreprocessingTests(unittest.TestCase):
@@ -29,6 +35,10 @@ class OcrPreprocessingTests(unittest.TestCase):
         line = SimpleNamespace(words=[SimpleNamespace(bounding_rect=SimpleNamespace(y=90, height=30))])
         center_y = OcrScanner._line_center_y(line, image_height=300, region_height=100)
         self.assertEqual(center_y, 35)
+
+    def test_search_placeholder_is_filtered_as_ui_noise(self):
+        self.assertTrue(_is_ignored_ui_text(normalize_text("P Search here")))
+        self.assertFalse(_is_ignored_ui_text(normalize_text("Ancient Rune of Decay")))
 
 
 if __name__ == '__main__':

@@ -6,11 +6,11 @@
 
 ## Скачать и установить
 
-**Актуальная версия: v1.0.2 — Windows x64.**
+**Актуальная версия: v1.0.3 — Windows x64.**
 
 Скачать портативный архив можно со страницы [GitHub Releases](https://github.com/smokerdl/Runeshape-Combinations-Checker/releases/latest):
 
-**RuneshapeChecker-v1.0.2-Windows-x64.zip**
+**RuneshapeChecker-v1.0.3-Windows-x64.zip**
 
 Установка не требуется:
 
@@ -117,7 +117,7 @@ GitHub Actions автоматически проверяет проект и с�
 Чтобы опубликовать релиз:
 
 1. Отправь готовые изменения в **main**.
-2. От актуального **main** создай временную ветку с именем по шаблону **vMAJOR.MINOR.PATCH**, например **v1.0.2**.
+2. От актуального **main** создай временную ветку с именем по шаблону **vMAJOR.MINOR.PATCH**, например **v1.0.3**.
 3. Отправь эту ветку в GitHub.
 
 Workflow проверит проект, соберёт портативный ZIP **RuneshapeChecker-vMAJOR.MINOR.PATCH-Windows-x64.zip**, создаст GitHub Release с одноимённым тегом и приложит архив. После успешной публикации временная ветка удаляется автоматически; тег и релиз остаются.
