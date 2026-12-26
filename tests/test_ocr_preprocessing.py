@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import unittest
 from types import SimpleNamespace
 
@@ -7,6 +8,7 @@ from PIL import Image
 
 from ocr_scanner import (
     UPSCALE_FACTOR,
+    OcrRow,
     OcrScanner,
     _is_ignored_ui_text,
     normalize_text,
@@ -35,6 +37,29 @@ class OcrPreprocessingTests(unittest.TestCase):
         line = SimpleNamespace(words=[SimpleNamespace(bounding_rect=SimpleNamespace(y=90, height=30))])
         center_y = OcrScanner._line_center_y(line, image_height=300, region_height=100)
         self.assertEqual(center_y, 35)
+
+    def test_focused_retry_uses_two_context_windows_and_preserves_row_position(self):
+        scanner = OcrScanner.__new__(OcrScanner)
+        scanner._engine = object()
+        scanner._loop = asyncio.new_event_loop()
+        calls = []
+
+        async def fake_run_winrt_ocr(image, region_height):
+            calls.append((image.size, region_height))
+            return [OcrRow("Recovered reward name", "recovered reward name", 10, 90.0)]
+
+        scanner._run_winrt_ocr = fake_run_winrt_ocr
+        source = Image.new("RGB", (570, 790), (100, 100, 100))
+        try:
+            rows = scanner.retry_row(source, center_y=300)
+        finally:
+            scanner._loop.close()
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual([height for _size, height in calls], [36, 56])
+        self.assertEqual([size[1] for size, _height in calls], [108, 168])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual([row.center_y for row in rows], [300, 300])
 
     def test_search_placeholder_is_filtered_as_ui_noise(self):
         self.assertTrue(_is_ignored_ui_text(normalize_text("P Search here")))

@@ -44,7 +44,7 @@ SAMPLE_COLS = 12
 # --- Анти-дребезг блокировки строк (см. ТЗ 8.2 / RowSlot в C#) ---
 MERGE_Y_TOLERANCE = 20
 CONFIRM_READS_FOR_FUZZY = 2   # нечёткие совпадения подтверждаются 2 одинаковыми чтениями подряд
-EVICT_AFTER_MISSES = 1        # мгновенная эвикция после 1 пропуска (было 3)
+EVICT_AFTER_MISSES = 2        # сохраняем строку после единичного сбоя OCR
 
 # --- Обнаружение смены панели (портировано из C# ScanEngine.MergeReads) ---
 # Если столько заблокированных строк одновременно читают ДРУГОЙ предмет —
@@ -309,6 +309,10 @@ class ScanEngine:
                             ocr_rows = scanner.scan(region_img)
                             if not ocr_rows:
                                 self._log("OCR returned 0 rows")
+                            else:
+                                ocr_rows = self._recover_unmatched_rows(
+                                    scanner, region_img, ocr_rows, translator
+                                )
                             price_rows = self._build_price_rows(ocr_rows, translator)
                             # Update slots even on an empty/unrecognized scan so stale
                             # candidates disappear promptly.
@@ -381,6 +385,67 @@ class ScanEngine:
                     gem_level=gem_level,
                 ))
                 self._log(f"  -> known reward, but no poe.ninja price: '{en_name}'")
+
+        return result
+
+    def _recover_unmatched_rows(
+        self,
+        scanner: OcrScanner,
+        region_image: Image.Image,
+        ocr_rows: list[OcrRow],
+        translator: RuTranslator,
+    ) -> list[OcrRow]:
+        """Retry only rows that the primary OCR text cannot resolve.
+
+        A focused candidate is accepted only when every successful retry agrees
+        on the same canonical reward and gem level. Conflicting readings are
+        rejected rather than choosing whichever happens to appear first.
+        """
+        result: list[OcrRow] = []
+
+        for row in ocr_rows:
+            primary_match, _ = translator.try_translate_detailed(row.raw_text)
+            if primary_match is not None:
+                result.append(row)
+                continue
+
+            # Avoid spending two extra OCR passes on panel headings and the
+            # search placeholder; neither can be a Runeshape reward row.
+            words = row.normalized.split()
+            if len(words) < 2 or "здесь" in words or "search" in words:
+                result.append(row)
+                continue
+
+            candidates: list[tuple[OcrRow, tuple[str, int | None]]] = []
+            for retry_row in scanner.retry_row(region_image, row.center_y):
+                retry_match, _ = translator.try_translate_detailed(retry_row.raw_text)
+                if retry_match is None:
+                    continue
+                identity = (retry_match.en_name, retry_match.gem_level)
+                candidates.append((retry_row, identity))
+
+            identities = {identity for _, identity in candidates}
+            if len(identities) == 1:
+                selected = candidates[0][0]
+                identity = next(iter(identities))
+                self._log(
+                    f"  -> focused OCR recovered y={row.center_y}: "
+                    f"'{row.raw_text}' -> '{identity[0]}'"
+                    + (f" level={identity[1]}" if identity[1] is not None else "")
+                )
+                result.append(selected)
+            elif len(identities) > 1:
+                self._log(
+                    f"  -> focused OCR ambiguous at y={row.center_y}: "
+                    + ", ".join(
+                        f"'{name}' level={level}" for name, level in sorted(
+                            identities, key=lambda item: (item[0], item[1] or 0)
+                        )
+                    )
+                )
+                result.append(row)
+            else:
+                result.append(row)
 
         return result
 

@@ -51,6 +51,7 @@ except ImportError:
 ICON_COLUMN_FRACTION = 0.30   # обрезаем левые 30% (иконки рун)
 RIGHT_TRIM_FRACTION  = 0.02   # обрезаем правые 2% (край панели)
 UPSCALE_FACTOR = 3
+FOCUSED_RETRY_PADDING_PIXELS = (18, 28)
 
 # --- Фильтрация строк ---
 MIN_NAME_LENGTH  = 4
@@ -222,6 +223,57 @@ class OcrScanner:
             rows = []
 
         return rows
+
+    def retry_row(self, region_image: Image.Image, center_y: int) -> list[OcrRow]:
+        """Re-read one unmatched row with two narrow vertical context windows.
+
+        The original panel-wide pass remains the primary OCR. These focused passes
+        retain the same horizontal text crop and preprocessing, but remove nearby
+        rows that can confuse the Windows OCR engine.
+        """
+        if self._engine is None:
+            return []
+
+        if region_image.mode != "RGB":
+            region_image = region_image.convert("RGB")
+
+        width, height = region_image.size
+        left_cut = max(1, int(width * ICON_COLUMN_FRACTION))
+        right_cut = int(width * RIGHT_TRIM_FRACTION)
+        crop_width = max(1, width - left_cut - right_cut)
+        recovered: list[OcrRow] = []
+
+        for padding in FOCUSED_RETRY_PADDING_PIXELS:
+            top = max(0, int(center_y) - padding)
+            bottom = min(height, int(center_y) + padding)
+            if bottom <= top:
+                continue
+
+            cropped = region_image.crop(
+                (left_cut, top, left_cut + crop_width, bottom)
+            )
+            processed = preprocess_for_ocr(cropped)
+            try:
+                local_rows = self._loop.run_until_complete(
+                    self._run_winrt_ocr(processed, bottom - top)
+                )
+            except Exception as exc:
+                self._log(f"[WinRT OCR] focused retry failed at y={center_y}: {exc}")
+                continue
+
+            # Keep the original slot position even if the focused OCR's own
+            # bounding box moves slightly within the narrow crop.
+            recovered.extend(
+                OcrRow(
+                    raw_text=row.raw_text,
+                    normalized=row.normalized,
+                    center_y=int(center_y),
+                    confidence=row.confidence,
+                )
+                for row in local_rows
+            )
+
+        return recovered
 
     async def _run_winrt_ocr(self, image: Image.Image, region_height: int) -> list[OcrRow]:
         """Конвертирует PIL Image → SoftwareBitmap → запускает OCR."""

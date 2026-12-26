@@ -39,7 +39,10 @@ class ScanRecognitionGateTests(unittest.TestCase):
             '{"en":"Vorana\'s Saga","ru":"Сага Вораны"},'
             '{"en":"Uhtred\'s Saga","ru":"Сага Утреда"},'
             '{"en":"Medved\'s Saga","ru":"Сага Медведя"},'
-            '{"en":"Repulsion","ru":"Отталкивание"}]',
+            '{"en":"Repulsion","ru":"Отталкивание"},'
+            '{"en":"Runic Reprieve","ru":"Рунное отведение"},'
+            '{"en":"Fragments of the Past","ru":"Фрагменты прошлого"},'
+            '{"en":"Healing Runes","ru":"Исцеляющие руны"}]',
             encoding="utf-8",
         )
         self.translator = RuTranslator(str(self.database_path), language="en")
@@ -289,7 +292,95 @@ class ScanRecognitionGateTests(unittest.TestCase):
         self.engine._merge_rows(slot_rows, rows)
         self.assertEqual(len(self.engine._collect_display_rows(slot_rows)), 1)
 
-    def test_empty_recognition_pass_evicts_stale_rows_after_one_miss(self):
+    def test_focused_retry_recovers_a_missed_level_20_name(self):
+        russian_translator = RuTranslator(str(self.database_path), language="ru")
+        original = OcrRow(
+            "Уровень умения 20: гунное отведение",
+            "уровень умения 20 гунное отведение",
+            80,
+            90.0,
+        )
+        focused = OcrRow(
+            "Уровень умения 20: Рунное отведение",
+            "уровень умения 20 рунное отведение",
+            80,
+            90.0,
+        )
+
+        class FakeScanner:
+            def retry_row(self, _image, _center_y):
+                return [focused]
+
+        recovered = self.engine._recover_unmatched_rows(
+            FakeScanner(), None, [original], russian_translator
+        )
+        rows = self.engine._build_price_rows(recovered, russian_translator)
+
+        self.assertEqual([row.name for row in rows], ["runic reprieve"])
+        self.assertEqual(rows[0].gem_level, 20)
+        self.assertEqual(rows[0].ocr_text, focused.raw_text)
+
+    def test_focused_retry_recovers_fragments_of_the_past_but_preserves_level(self):
+        russian_translator = RuTranslator(str(self.database_path), language="ru")
+        original = OcrRow(
+            "Уровень 20: Фрагтиенты прошлого",
+            "уровень 20 фрагтиенты прошлого",
+            120,
+            90.0,
+        )
+        focused = OcrRow(
+            "Уровень умения 20: Фрагменты прошлого",
+            "уровень умения 20 фрагменты прошлого",
+            120,
+            90.0,
+        )
+
+        class FakeScanner:
+            def retry_row(self, _image, _center_y):
+                return [focused]
+
+        recovered = self.engine._recover_unmatched_rows(
+            FakeScanner(), None, [original], russian_translator
+        )
+        rows = self.engine._build_price_rows(recovered, russian_translator)
+
+        self.assertEqual([row.name for row in rows], ["fragments of the past"])
+        self.assertEqual(rows[0].gem_level, 20)
+
+    def test_conflicting_focused_retries_are_rejected(self):
+        russian_translator = RuTranslator(str(self.database_path), language="ru")
+        original = OcrRow(
+            "Уровень 20: неизвестное название",
+            "уровень 20 неизвестное название",
+            160,
+            90.0,
+        )
+        conflicting = [
+            OcrRow(
+                "Уровень умения 20: Рунное отведение",
+                "уровень умения 20 рунное отведение",
+                160,
+                90.0,
+            ),
+            OcrRow(
+                "Уровень умения 20: Фрагменты прошлого",
+                "уровень умения 20 фрагменты прошлого",
+                160,
+                90.0,
+            ),
+        ]
+
+        class FakeScanner:
+            def retry_row(self, _image, _center_y):
+                return conflicting
+
+        recovered = self.engine._recover_unmatched_rows(
+            FakeScanner(), None, [original], russian_translator
+        )
+        self.assertEqual(recovered, [original])
+        self.assertEqual(self.engine._build_price_rows(recovered, russian_translator), [])
+
+    def test_empty_recognition_pass_keeps_row_after_one_miss_and_evicts_after_two(self):
         slot_rows = {}
         recognized = PriceRow(
             center_y=80,
@@ -305,9 +396,14 @@ class ScanRecognitionGateTests(unittest.TestCase):
         self.engine._merge_rows(slot_rows, [recognized])
         self.assertEqual(len(self.engine._collect_display_rows(slot_rows)), 1)
         self.engine._merge_rows(slot_rows, [])
+        self.assertEqual(
+            [row.name for row in self.engine._collect_display_rows(slot_rows)],
+            ["orb of annulment"],
+        )
+        self.engine._merge_rows(slot_rows, [])
         self.assertEqual(self.engine._collect_display_rows(slot_rows), [])
 
-    def test_new_scrolled_row_replaces_old_unmatched_row_after_one_scan(self):
+    def test_new_scrolled_row_replaces_old_unmatched_row_after_two_scans(self):
         slot_rows = {}
         previous = PriceRow(
             center_y=80,
@@ -337,6 +433,12 @@ class ScanRecognitionGateTests(unittest.TestCase):
 
         # A scroll moves the new line outside the old slot's Y tolerance.
         # The newly recognized row should be shown without retaining the stale one.
+        self.engine._merge_rows(slot_rows, [current])
+        self.assertEqual(
+            [row.name for row in self.engine._collect_display_rows(slot_rows)],
+            ["orb of annulment", "new rune"],
+        )
+
         self.engine._merge_rows(slot_rows, [current])
         self.assertEqual(
             [row.name for row in self.engine._collect_display_rows(slot_rows)],
