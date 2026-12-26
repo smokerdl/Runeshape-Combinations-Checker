@@ -29,9 +29,9 @@ _LEVEL_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _PAREN_SUFFIX_RE = re.compile(r"\(([^()]*)\)\s*$")
-_X_QUANTITY_SUFFIX_RE = re.compile(r"\s+[x×]\s*([^\s]+)\s*$", re.IGNORECASE)
+_X_QUANTITY_SUFFIX_RE = re.compile(r"\s+[xх×]\s*([^\s]+)\s*$", re.IGNORECASE)
 _LEADING_X_QUANTITY_RE = re.compile(
-    r"^\s*([0-9IiLlOoЗз]{1,3})\s*[x×]\s*(.+?)\s*$",
+    r"^\s*([0-9IiLlOoЗз]{1,3})\s*[xх×]\s*(.+?)\s*$",
     re.IGNORECASE,
 )
 
@@ -66,12 +66,30 @@ class TranslationMatch:
     gem_level: int | None = None
 
 
+_RU_LOOKALIKE_TRANSLATION = str.maketrans(
+    {
+        "ё": "е",
+        "a": "а", "b": "в", "c": "с", "e": "е", "h": "н",
+        "k": "к", "m": "м", "o": "о", "p": "р", "t": "т",
+        "x": "х", "y": "у",
+    }
+)
+
+
 def normalize(text: str) -> str:
-    """Lowercase, punctuation to spaces, collapse whitespace."""
-    value = text.casefold()
+    """Compose Unicode text, case-fold it, remove punctuation and collapse spaces."""
+    value = unicodedata.normalize("NFC", text).casefold()
+    value = unicodedata.normalize("NFC", value)
     value = re.sub(r"[^\w\s]", " ", value, flags=re.UNICODE)
     value = re.sub(r"\s+", " ", value)
     return value.strip()
+
+
+def fold_russian_ocr(normalized: str) -> str:
+    """Fold ё/е and Latin lookalikes only inside predominantly Cyrillic names."""
+    if not _RU_WORD_RE.search(normalized):
+        return normalized
+    return normalized.translate(_RU_LOOKALIKE_TRANSLATION)
 
 
 def _normalize_ocr_quantity(raw_value: str) -> str:
@@ -264,6 +282,10 @@ def _repair_common_ocr_glyphs(text: str) -> str:
         value,
         flags=re.IGNORECASE,
     )
+    # General Windows OCR confusion: Cyrillic "ж" is often split into ">к"
+    # (or ">k" when the final glyph is read as Latin). Keep this after the
+    # item-specific repairs above so their more distinctive patterns stay intact.
+    value = re.sub(r">[кk]", "ж", value, flags=re.IGNORECASE)
     return value
 
 
@@ -330,6 +352,7 @@ class RuTranslator:
         self._dicts: dict[str, dict[str, str]] = {"ru": {}, "en": {}}
         self._dict: dict[str, str] = self._dicts[language]
         self._load(json_path)
+        self._folded_ru_dict = self._build_folded_russian_index()
 
     def _load(self, path: str) -> None:
         try:
@@ -381,6 +404,29 @@ class RuTranslator:
             f"[RuneshapeTranslator] loaded {len(self._dicts['ru'])} RU and "
             f"{len(self._dicts['en'])} EN keys from {path}"
         )
+
+    def _build_folded_russian_index(self) -> dict[str, str]:
+        """Build an OCR-tolerant RU index, dropping keys that map to different items."""
+        folded: dict[str, str] = {}
+        ambiguous: set[str] = set()
+
+        for russian_key, english_name in self._dicts["ru"].items():
+            folded_key = fold_russian_ocr(russian_key)
+            if folded_key in ambiguous:
+                continue
+
+            previous = folded.get(folded_key)
+            if previous is not None and previous != english_name:
+                folded.pop(folded_key, None)
+                ambiguous.add(folded_key)
+                self._log(
+                    f"[Translator] ambiguous folded RU key '{folded_key}': "
+                    "disabled to prevent a wrong item match"
+                )
+            else:
+                folded[folded_key] = english_name
+
+        return folded
 
     @property
     def is_available(self) -> bool:
@@ -457,6 +503,40 @@ class RuTranslator:
                     ),
                     multiplier,
                 )
+
+            # Russian OCR can mix Latin glyphs into Cyrillic words or confuse ё/е.
+            # Use this exact secondary index before fuzzy matching; collisions were
+            # removed while building the index, so it cannot silently pick a rival item.
+            if locale == "ru":
+                folded_key = fold_russian_ocr(key)
+                folded_match = self._folded_ru_dict.get(folded_key)
+                if folded_match is not None:
+                    en_name, dictionary_level = _split_canonical_level_suffix(folded_match)
+                    if (
+                        gem_level is not None
+                        and dictionary_level is not None
+                        and gem_level != dictionary_level
+                    ):
+                        self._log(
+                            f"[Translator] conflicting gem levels in '{raw_ocr_text.strip()}': "
+                            f"OCR={gem_level}, dictionary={dictionary_level}"
+                        )
+                        return None, multiplier
+
+                    resolved_level = (
+                        gem_level if gem_level is not None else dictionary_level
+                    )
+                    self._log(
+                        f"[Translator] FOLDED RU '{raw_ocr_text.strip()}' "
+                        f"-> '{en_name}' gem_level={resolved_level} x{multiplier}"
+                    )
+                    return (
+                        TranslationMatch(
+                            en_name, multiplier, False, "folded",
+                            score=1.0, gem_level=resolved_level,
+                        ),
+                        multiplier,
+                    )
 
             # Never fuzzy-match levelled names: adjacent gem levels can have
             # different prices even when their labels differ by one character.

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ru_translator import RuTranslator, split_quantity_suffix, strip_category_prefix
+from ru_translator import RuTranslator, normalize, split_quantity_suffix, strip_category_prefix
 
 
 class BilingualTranslatorTests(unittest.TestCase):
@@ -355,6 +355,98 @@ class BilingualTranslatorTests(unittest.TestCase):
         self.assertEqual(match.en_name, "the greatwolf s rune of claws")
         self.assertTrue(match.exact)
         self.assertEqual(multiplier, 1)
+
+
+    def test_normalize_composes_decomposed_cyrillic_yo(self):
+        composed = "\u041b\u0451\u0433\u043a\u0438\u0439 \u0441\u043f\u043b\u0430\u0432"
+        decomposed = "\u041b\u0435\u0308\u0433\u043a\u0438\u0439 \u0441\u043f\u043b\u0430\u0432"
+        self.assertEqual(normalize(decomposed), normalize(composed))
+
+    def test_russian_folded_lookup_treats_yo_and_e_as_equivalent(self):
+        entries = json.loads(self.database_path.read_text(encoding="utf-8"))
+        entries.append(
+            {"en": "Swift Alloy", "ru": "\u041b\u0451\u0433\u043a\u0438\u0439 \u0441\u043f\u043b\u0430\u0432"}
+        )
+        self.database_path.write_text(
+            json.dumps(entries, ensure_ascii=False), encoding="utf-8"
+        )
+        translator = RuTranslator(str(self.database_path), language="ru")
+        match, _ = translator.try_translate_detailed(
+            "\u041b\u0435\u0433\u043a\u0438\u0439 \u0441\u043f\u043b\u0430\u0432"
+        )
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "swift alloy")
+        self.assertEqual(match.method, "folded")
+
+    def test_russian_folded_lookup_repairs_mixed_latin_glyphs(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        match, _ = translator.try_translate_detailed(
+            "C\u0444\u0435\u0440\u0430 o\u0442\u043c\u0435\u043d\u044b"
+        )
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "orb of annulment")
+        self.assertEqual(match.method, "folded")
+        self.assertFalse(match.exact)
+
+    def test_ambiguous_russian_folded_key_is_rejected(self):
+        self.database_path.write_text(
+            json.dumps(
+                [
+                    {"en": "Swift Alloy", "ru": "\u041b\u0451\u0433\u043a\u0438\u0439 \u0441\u043f\u043b\u0430\u0432"},
+                    {"en": "Alternative Light Alloy", "ru": "\u041b\u0435\u0433\u043a\u0438\u0439 \u0441\u043f\u043b\u0430\u0432"},
+                ],
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        translator = RuTranslator(str(self.database_path), language="ru")
+        match, _ = translator.try_translate_detailed(
+            "\u041b\u0435\u0433\u043a\u0438\u0439 \u0441\u043f\u043b\u0430\u0432"
+        )
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "alternative light alloy")
+
+        mixed_script, _ = translator.try_translate_detailed(
+            "\u041b\u0435\u0433\u043a\u0438\u0439 \u0441\u043f\u043b\u0430\u0432".replace(
+                "\u0435", "e", 1
+            )
+        )
+        self.assertIsNone(mixed_script)
+
+    def test_generic_split_zhe_ocr_confusion_is_repaired_before_fuzzy(self):
+        entries = json.loads(self.database_path.read_text(encoding="utf-8"))
+        entries.append(
+            {"en": "Rune of Vitality", "ru": "\u0420\u0443\u043d\u0430 \u0436\u0438\u0432\u0443\u0447\u0435\u0441\u0442\u0438"}
+        )
+        self.database_path.write_text(
+            json.dumps(entries, ensure_ascii=False), encoding="utf-8"
+        )
+        translator = RuTranslator(str(self.database_path), language="ru")
+        match, _ = translator.try_translate_detailed(
+            "\u0420\u0443\u043d\u0430 >\u043a\u0438\u0432\u0443\u0447\u0435\u0441\u0442\u0438"
+        )
+        self.assertIsNotNone(match)
+        self.assertEqual(match.en_name, "rune of vitality")
+        self.assertTrue(match.exact)
+        self.assertEqual(match.method, "exact")
+
+    def test_cyrillic_x_is_supported_in_leading_and_trailing_quantities(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+
+        trailing, trailing_quantity = translator.try_translate_detailed(
+            "\u0421\u0444\u0435\u0440\u0430 \u043e\u0442\u043c\u0435\u043d\u044b \u04453"
+        )
+        self.assertIsNotNone(trailing)
+        self.assertEqual(trailing.en_name, "orb of annulment")
+        self.assertEqual(trailing_quantity, 3)
+
+        leading, leading_quantity = translator.try_translate_detailed(
+            "3\u0445 \u0421\u0444\u0435\u0440\u0430 \u043e\u0442\u043c\u0435\u043d\u044b"
+        )
+        self.assertIsNotNone(leading)
+        self.assertEqual(leading.en_name, "orb of annulment")
+        self.assertEqual(leading_quantity, 3)
+
 
 
 if __name__ == "__main__":
