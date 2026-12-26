@@ -26,7 +26,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QComboBox, QPushButton,
-    QSystemTrayIcon, QMenu, QApplication, QKeySequenceEdit, QFrame, QMessageBox
+    QSystemTrayIcon, QMenu, QApplication, QKeySequenceEdit, QFrame
 )
 
 from pynput import keyboard as kb
@@ -646,8 +646,6 @@ class MainWindow(QWidget):
         self._trade_overlay: KalguuranTradeOverlay | None = None
         self._fetch_worker: _PriceFetchWorker | None = None
         self._database_check_worker: _DatabaseCheckWorker | None = None
-        self._database_check_result: dict | None = None
-        self._database_prompt_shown = False
         self._hotkey_listener = None
         self._rebinding = False
         self._restart_after_league_change = False
@@ -848,19 +846,15 @@ class MainWindow(QWidget):
         self._database_check_worker.start()
 
     def _on_database_check_done(self, result: dict) -> None:
-        self._database_check_result = result
         database_count = result["database_count"]
-        source_rows = result["source_rows"]
         source_unique = result["source_unique_count"]
         if result["update_available"]:
             self.database_status_label.setText(
-                f"База: {database_count} записей · PoE2DB: {source_rows} строк / "
-                f"{source_unique} уникальных · новых: {result['added_count']} · "
-                f"названий обновлено: {result['replaced_count']}"
+                f"Найдено обновление базы: +{result['added_count']} · "
+                f"названий обновлено: {result['replaced_count']} · "
+                "применяется автоматически…"
             )
-            if not self._database_prompt_shown:
-                self._database_prompt_shown = True
-                self._offer_database_update(result)
+            self._apply_database_update(result)
         else:
             self.database_status_label.setText(
                 f"База комбинаций актуальна: {database_count} записей "
@@ -873,58 +867,51 @@ class MainWindow(QWidget):
         )
         print(f"[database] startup check failed: {message}")
 
-    def _offer_database_update(self, result: dict) -> None:
-        message = QMessageBox(self)
-        message.setWindowTitle("Доступно обновление базы комбинаций")
-        message.setText(
-            f"PoE2DB содержит {result['source_rows']} строк "
-            f"({result['source_unique_count']} уникальных наград).\n"
-            f"В локальной базе: {result['database_count']}.\n"
-            f"Новых записей: {result['added_count']}.\n"
-            f"Устаревших названий для замены: {result['replaced_count']}.\n"
-            f"Дубликатов будет удалено: {result['removed_count']}.\n\n"
-            "Обновить базу по текущим названиям PoE2DB?"
-        )
-        message.setInformativeText(
-            f"{result['legacy_only_count']} уникальных старых записей не имеют "
-            "соответствия в текущем источнике и останутся в базе. Если русская "
-            "локализация совпадает, актуальное английское название PoE2DB заменит "
-            "устаревшее. Перед обновлением будет создан файл .json.bak."
-        )
-        update_button = message.addButton("Обновить базу", QMessageBox.AcceptRole)
-        message.addButton("Позже", QMessageBox.RejectRole)
-        message.setDefaultButton(update_button)
-        message.exec()
-
-        if message.clickedButton() is not update_button:
-            return
-
+    def _apply_database_update(self, result: dict) -> None:
         was_running = self._engine is not None
-        if was_running:
-            self._stop_engine()
 
         try:
             update = update_database(DATABASE_PATH, result["source_records"])
+        except Exception as ex:
             self.database_status_label.setText(
-                f"База обновлена: +{update['added_count']} · "
+                "Не удалось автоматически обновить базу; используется предыдущая версия"
+            )
+            print(f"[database] automatic update failed: {ex}")
+            return
+
+        if update["changed"]:
+            self.database_status_label.setText(
+                f"База автоматически обновлена: +{update['added_count']} · "
                 f"названий обновлено: {update['replaced_count']} · "
                 f"дублей удалено: {update['removed_count']} · всего {update['new_count']}"
             )
             print(
-                f"[database] updated: added={update['added_count']} "
+                f"[database] automatically updated: added={update['added_count']} "
                 f"replaced={update['replaced_count']} removed={update['removed_count']} "
                 f"total={update['new_count']} backup={update['backup_path']}"
             )
-            if was_running and self._start_engine():
-                self.start_stop_button.setText("Стоп")
-                self.hide()
-        except Exception as ex:
-            self.database_status_label.setText("Ошибка обновления базы комбинаций")
-            QMessageBox.warning(
-                self,
-                "Ошибка обновления базы",
-                f"Не удалось обновить локальную базу:\n{ex}",
+        else:
+            self.database_status_label.setText(
+                f"База комбинаций актуальна: {update['new_count']} записей"
             )
+            print("[database] automatic update skipped: database is already current")
+
+        if was_running and update["changed"]:
+            self._stop_engine()
+            try:
+                if self._start_engine():
+                    self.start_stop_button.setText("Стоп")
+                    self.hide()
+                else:
+                    self.database_status_label.setText(
+                        "База обновлена, но сканер не удалось перезапустить"
+                    )
+                    print("[database] updated successfully, but ScanEngine restart was not possible")
+            except Exception as ex:
+                self.database_status_label.setText(
+                    "База обновлена, но сканер не удалось перезапустить"
+                )
+                print(f"[database] ScanEngine restart failed after update: {ex}")
 
     def _update_region_label(self) -> None:
         if self._config.is_calibrated:
@@ -1028,7 +1015,7 @@ class MainWindow(QWidget):
         self._engine = ScanEngine(
             region=self._config.region.as_tuple(),
             tessdata_dir=TESSDATA_DIR,
-            json_path=JSON_PATH,
+            json_path=str(DATABASE_PATH),
             price_repo=self._repo,
             log_path=LOG_PATH,
             on_state=self._on_engine_state,
