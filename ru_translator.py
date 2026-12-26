@@ -29,6 +29,9 @@ _LEVEL_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _PAREN_SUFFIX_RE = re.compile(r"\(([^()]*)\)\s*$")
+_OPEN_PAREN_QUANTITY_SUFFIX_RE = re.compile(
+    r"\(([0-9IiLlOoЗзІі]{1,3})\s*$"
+)
 _X_QUANTITY_SUFFIX_RE = re.compile(r"\s+[xх×]\s*([^\s]+)\s*$", re.IGNORECASE)
 _LEADING_X_QUANTITY_RE = re.compile(
     r"^\s*([0-9IiLlOoЗз]{1,3})\s*[xх×]\s*(.+?)\s*$",
@@ -106,8 +109,9 @@ def _quantity_from_text(raw_value: str) -> int | None:
 
 def split_quantity_suffix(text: str) -> tuple[str, int]:
     """
-    Split stack quantity written either as "(3)" or "x3"/"×3".
-    Level suffixes such as "(Level 20)" remain part of the item name.
+    Split stack quantity written as "(3)", a truncated "(3", or "x3"/"×3".
+    An open parenthesis is accepted only when its entire trailing content is
+    an OCR-compatible numeral. Level suffixes such as "(Level 20)" stay intact.
     Leading labels such as "5x Random Currency" are not treated as quantities.
     """
     value = text.strip()
@@ -116,6 +120,15 @@ def split_quantity_suffix(text: str) -> tuple[str, int]:
         quantity = _quantity_from_text(paren.group(1))
         if quantity is not None:
             return value[:paren.start()].rstrip(), quantity
+
+    # A rare WinRT OCR failure drops the closing parenthesis at the screen
+    # edge. Accept this only for a pure numeric suffix; text such as "(Level 5"
+    # must remain part of the name and follow the level-handling path.
+    open_paren = _OPEN_PAREN_QUANTITY_SUFFIX_RE.search(value)
+    if open_paren:
+        quantity = _quantity_from_text(open_paren.group(1))
+        if quantity is not None:
+            return value[:open_paren.start()].rstrip(), quantity
 
     x_suffix = _X_QUANTITY_SUFFIX_RE.search(value)
     if x_suffix:

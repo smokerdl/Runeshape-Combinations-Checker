@@ -230,12 +230,35 @@ class BilingualTranslatorTests(unittest.TestCase):
 
     def test_quantity_parser_supports_old_and_new_formats(self):
         self.assertEqual(split_quantity_suffix("Сфера отмены (З)"), ("Сфера отмены", 3))
+        self.assertEqual(split_quantity_suffix("Сфера отмены (2"), ("Сфера отмены", 2))
+        self.assertEqual(split_quantity_suffix("Сфера отмены (10"), ("Сфера отмены", 10))
+        self.assertEqual(split_quantity_suffix("Сфера отмены (З"), ("Сфера отмены", 3))
+        self.assertEqual(split_quantity_suffix("Сфера отмены (2,"), ("Сфера отмены (2,", 1))
         self.assertEqual(split_quantity_suffix("Orb of Annulment x3"), ("Orb of Annulment", 3))
         self.assertEqual(split_quantity_suffix("Orb of Annulment ×4"), ("Orb of Annulment", 4))
         self.assertEqual(
             split_quantity_suffix("Uncut Skill Gem (Level 19)"),
             ("Uncut Skill Gem (Level 19)", 1),
         )
+        self.assertEqual(
+            split_quantity_suffix("Uncut Skill Gem (Level 19"),
+            ("Uncut Skill Gem (Level 19", 1),
+        )
+
+    def test_truncated_numeric_parenthesis_multiplier_is_recognized(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+
+        for raw, expected_quantity in (
+            ("Сфера отмены (2", 2),
+            ("Сфера отмены (10", 10),
+            ("Сфера отмены (З", 3),
+        ):
+            with self.subTest(raw=raw):
+                match, multiplier = translator.try_translate_detailed(raw)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.en_name, "orb of annulment")
+                self.assertTrue(match.exact)
+                self.assertEqual(multiplier, expected_quantity)
 
     def test_both_language_category_prefixes_are_removed(self):
         self.assertEqual(strip_category_prefix("OCR Skill: Rain of Blades"), "Rain of Blades")
