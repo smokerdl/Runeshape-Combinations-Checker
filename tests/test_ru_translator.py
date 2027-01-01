@@ -29,6 +29,7 @@ class BilingualTranslatorTests(unittest.TestCase):
                     {"en": "Rain of Blades", "ru": "Дождь клинков"},
                     {"en": "Repulsion", "ru": "Отталкивание"},
                     {"en": "Repulsion (Level 20)", "ru": "Отталкивание (Level 20)"},
+                    {"en": "Fragments Of The Past", "ru": "Фрагменты прошлого"},
                 ],
                 ensure_ascii=False,
             ),
@@ -106,6 +107,33 @@ class BilingualTranslatorTests(unittest.TestCase):
                 self.assertEqual(match.gem_level, 20)
                 self.assertTrue(match.exact)
                 self.assertEqual(multiplier, 1)
+
+    def test_fuzzy_russian_level_marker_recovers_long_reward_rows(self):
+        translator = RuTranslator(str(self.database_path), language="ru")
+        cases = (
+            "Уровень утиения 20: Фрагменты прошлого",
+            "Уровень утаения 20: Фрагменты прошлого",
+            "Уровень увления 20: Фрагменты прошлого",
+        )
+        for raw in cases:
+            with self.subTest(raw=raw):
+                match, multiplier = translator.try_translate_detailed(raw)
+                self.assertIsNotNone(match)
+                self.assertEqual(match.en_name, "fragments of the past")
+                self.assertEqual(match.gem_level, 20)
+                self.assertTrue(match.exact)
+                self.assertEqual(multiplier, 1)
+
+        unrelated, _ = translator.try_translate_detailed(
+            "Уровень монстров 79: Фрагменты прошлого"
+        )
+        self.assertIsNone(unrelated)
+
+        unlevelled, _ = translator.try_translate_detailed(
+            "Умение: Фрагменты прошлого"
+        )
+        self.assertIsNotNone(unlevelled)
+        self.assertIsNone(unlevelled.gem_level)
 
     def test_truncated_russian_level_prefix_still_resolves_level_20_kalguuran_gems(self):
         translator = RuTranslator(str(self.database_path), language="ru")

@@ -11,6 +11,7 @@ scan_engine.py
 
 from __future__ import annotations
 
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -57,6 +58,14 @@ PRICE_FUZZY_MAX_LEN_DIFF = 3
 PRICE_PREFIX_MIN_LEN = 10
 
 NOT_FOUND_MARKER = "—"
+
+
+# Sharpened OCR is reserved for unresolved skill-level reward rows.
+_LEVELLED_REWARD_ROW_RE = re.compile(
+    r"(?:уровень(?:\s+[а-яё]{4,10})?\s+|умения\s+|skill\s+level\s+|level\s+)"
+    r"(?:19|20)\s*[:：]",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -425,6 +434,35 @@ class ScanEngine:
                 candidates.append((retry_row, identity))
 
             identities = {identity for _, identity in candidates}
+            if not identities and _LEVELLED_REWARD_ROW_RE.search(row.raw_text):
+                self._log(
+                    f"  -> standard focused OCR found no match at y={row.center_y}; "
+                    "trying sharpened fallback for a levelled reward row"
+                )
+                sharpened_candidates: list[
+                    tuple[OcrRow, tuple[str, int | None]]
+                ] = []
+                for sharpened_row in scanner.retry_row_sharpened(
+                    region_image, row.center_y
+                ):
+                    sharpened_match, _ = translator.try_translate_detailed(
+                        sharpened_row.raw_text
+                    )
+                    if sharpened_match is None:
+                        continue
+                    identity = (
+                        sharpened_match.en_name,
+                        sharpened_match.gem_level,
+                    )
+                    sharpened_candidates.append((sharpened_row, identity))
+
+                candidates = sharpened_candidates
+                identities = {identity for _, identity in candidates}
+
+            if not identities and not _LEVELLED_REWARD_ROW_RE.search(row.raw_text):
+                result.append(row)
+                continue
+
             if len(identities) == 1:
                 selected = candidates[0][0]
                 identity = next(iter(identities))

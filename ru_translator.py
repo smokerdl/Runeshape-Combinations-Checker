@@ -28,6 +28,11 @@ _LEVEL_PREFIX_RE = re.compile(
     r"(?:уровень\s+умения|умения|skill\s+level|level)\s*(\d+)\s*[:：]\s*",
     re.IGNORECASE,
 )
+
+_FUZZY_RU_LEVEL_PREFIX_RE = re.compile(
+    r"уровень\s+([а-яё]{4,10})\s*(\d+)\s*[:：]\s*",
+    re.IGNORECASE,
+)
 _PAREN_SUFFIX_RE = re.compile(r"\(([^()]*)\)\s*$")
 _OPEN_PAREN_QUANTITY_SUFFIX_RE = re.compile(
     r"\(([0-9IiLlOoЗзІі]{1,3})\s*$"
@@ -146,11 +151,26 @@ def strip_category_prefix(text: str) -> str:
 
 
 def _split_skill_level_prefix(text: str) -> tuple[str, int | None]:
-    """Return the underlying gem label and an optional explicit gem level."""
+    """Return the underlying gem label and an optional explicit gem level.
+
+    The Russian "умения" token may be damaged by WinRT on small reward rows.
+    Accept at most two character edits, and only in the strict
+    "Уровень <single word> <number>:" structure. The reward name itself is
+    still resolved by the normal dictionary gates.
+    """
     match = _LEVEL_PREFIX_RE.search(text)
-    if match is None:
+    if match is not None:
+        return text[match.end():].strip(), int(match.group(1))
+
+    fuzzy_match = _FUZZY_RU_LEVEL_PREFIX_RE.search(text)
+    if fuzzy_match is None:
         return text, None
-    return text[match.end():].strip(), int(match.group(1))
+
+    marker = fuzzy_match.group(1).casefold()
+    if Levenshtein.distance(marker, "умения") > 2:
+        return text, None
+
+    return text[fuzzy_match.end():].strip(), int(fuzzy_match.group(2))
 
 
 def _split_canonical_level_suffix(en_name: str) -> tuple[str, int | None]:

@@ -27,7 +27,7 @@ import sys
 from dataclasses import dataclass
 from typing import Callable
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 
 # --- Попытка импорта WinRT ---
 try:
@@ -76,6 +76,24 @@ _OCR_LANGUAGES = {
 def preprocess_for_ocr(cropped: Image.Image) -> Image.Image:
     """Apply benchmark variant B: invert, upscale x3 with Bicubic, no denoise."""
     inverted = ImageOps.invert(cropped.convert("RGB"))
+    return inverted.resize(
+        (max(1, inverted.width * UPSCALE_FACTOR),
+         max(1, inverted.height * UPSCALE_FACTOR)),
+        Image.Resampling.BICUBIC,
+    )
+
+def preprocess_for_ocr_sharpened(cropped: Image.Image) -> Image.Image:
+    """Sharpen a focused row before applying the regular invert/upscale.
+
+    This alternative is used only after the normal panel and focused OCR
+    passes fail to resolve a row.
+    """
+    grayscale = ImageOps.grayscale(cropped.convert("RGB"))
+    contrasted = ImageOps.autocontrast(grayscale)
+    sharpened = contrasted.filter(
+        ImageFilter.UnsharpMask(radius=1, percent=160, threshold=3)
+    )
+    inverted = ImageOps.invert(sharpened)
     return inverted.resize(
         (max(1, inverted.width * UPSCALE_FACTOR),
          max(1, inverted.height * UPSCALE_FACTOR)),
@@ -225,12 +243,26 @@ class OcrScanner:
         return rows
 
     def retry_row(self, region_image: Image.Image, center_y: int) -> list[OcrRow]:
-        """Re-read one unmatched row with two narrow vertical context windows.
+        """Re-read one unmatched row with the standard focused preprocessing."""
+        return self._retry_row_with_preprocessor(
+            region_image, center_y, preprocess_for_ocr
+        )
 
-        The original panel-wide pass remains the primary OCR. These focused passes
-        retain the same horizontal text crop and preprocessing, but remove nearby
-        rows that can confuse the Windows OCR engine.
-        """
+    def retry_row_sharpened(
+        self, region_image: Image.Image, center_y: int
+    ) -> list[OcrRow]:
+        """Run the selective sharpened fallback on an unresolved row only."""
+        return self._retry_row_with_preprocessor(
+            region_image, center_y, preprocess_for_ocr_sharpened
+        )
+
+    def _retry_row_with_preprocessor(
+        self,
+        region_image: Image.Image,
+        center_y: int,
+        preprocessor: Callable[[Image.Image], Image.Image],
+    ) -> list[OcrRow]:
+        """Re-read a row in two narrow vertical context windows."""
         if self._engine is None:
             return []
 
@@ -252,7 +284,7 @@ class OcrScanner:
             cropped = region_image.crop(
                 (left_cut, top, left_cut + crop_width, bottom)
             )
-            processed = preprocess_for_ocr(cropped)
+            processed = preprocessor(cropped)
             try:
                 local_rows = self._loop.run_until_complete(
                     self._run_winrt_ocr(processed, bottom - top)
@@ -261,8 +293,6 @@ class OcrScanner:
                 self._log(f"[WinRT OCR] focused retry failed at y={center_y}: {exc}")
                 continue
 
-            # Keep the original slot position even if the focused OCR's own
-            # bounding box moves slightly within the narrow crop.
             recovered.extend(
                 OcrRow(
                     raw_text=row.raw_text,

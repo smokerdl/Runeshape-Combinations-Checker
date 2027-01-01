@@ -347,6 +347,70 @@ class ScanRecognitionGateTests(unittest.TestCase):
         self.assertEqual([row.name for row in rows], ["fragments of the past"])
         self.assertEqual(rows[0].gem_level, 20)
 
+    def test_sharpened_focused_fallback_recovers_row_after_standard_retry_fails(self):
+        original = OcrRow(
+            "Уровень 20: Фг»гменты грошлого",
+            "уровень 20 фг гменты грошлого",
+            160,
+            90.0,
+        )
+        sharpened = OcrRow(
+            "Уровень умения 20: Фрагменты прошлого",
+            "уровень умения 20 фрагменты прошлого",
+            160,
+            90.0,
+        )
+
+        class FakeScanner:
+            standard_calls = 0
+            sharpened_calls = 0
+
+            def retry_row(self, _image, _center_y):
+                self.standard_calls += 1
+                return []
+
+            def retry_row_sharpened(self, _image, _center_y):
+                self.sharpened_calls += 1
+                return [sharpened]
+
+        scanner = FakeScanner()
+        russian_translator = RuTranslator(str(self.database_path), language="ru")
+        recovered = self.engine._recover_unmatched_rows(
+            scanner, None, [original], russian_translator
+        )
+        rows = self.engine._build_price_rows(recovered, russian_translator)
+
+        self.assertEqual(scanner.standard_calls, 1)
+        self.assertEqual(scanner.sharpened_calls, 1)
+        self.assertEqual([row.name for row in rows], ["fragments of the past"])
+        self.assertEqual(rows[0].gem_level, 20)
+        self.assertEqual(rows[0].ocr_text, sharpened.raw_text)
+
+    def test_sharpened_fallback_is_skipped_for_non_levelled_unknown_rows(self):
+        original = OcrRow(
+            "Unrecognized long reward text",
+            "unrecognized long reward text",
+            160,
+            90.0,
+        )
+
+        class FakeScanner:
+            standard_calls = 0
+
+            def retry_row(self, _image, _center_y):
+                self.standard_calls += 1
+                return []
+
+            def retry_row_sharpened(self, _image, _center_y):
+                raise AssertionError("sharpened retry must be level-row only")
+
+        scanner = FakeScanner()
+        recovered = self.engine._recover_unmatched_rows(
+            scanner, None, [original], self.translator
+        )
+        self.assertEqual(scanner.standard_calls, 1)
+        self.assertEqual(recovered, [original])
+
     def test_conflicting_focused_retries_are_rejected(self):
         russian_translator = RuTranslator(str(self.database_path), language="ru")
         original = OcrRow(
